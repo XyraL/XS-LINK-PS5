@@ -5,6 +5,7 @@
 
 #include <stdint.h>
 
+#include "../link/xl_code.h"
 #include "../link/xyralink.h"
 
 #ifdef LINK_DLL
@@ -73,5 +74,30 @@ LINK_API void link_forgive(void);
 LINK_API int32_t link_bans(void);
 LINK_API void link_set_pvp(int32_t is_on);
 LINK_API void link_set_practice(int32_t count);
+
+/* --- Friends from anywhere --- */
+
+typedef enum link_way {
+    LINK_WAY_NONE,
+    LINK_WAY_ASKING,
+    LINK_WAY_OPEN,
+    LINK_WAY_CLOSING, /* go on with link_step for a moment */
+    LINK_WAY_NO_NETWORK,
+    LINK_WAY_NO_ANSWER, /* from the router */
+    LINK_WAY_REFUSED,
+    LINK_WAY_SHARED, /* this home has no address of its own on the internet */
+} link_way;
+
+/* Asks the router to let friends in. `router` is 0, or the address of a pretend one on this computer for a test. */
+LINK_API void link_open(const char *router);
+/* `code` needs XL_CODE letters, and is empty while the way is not open. Returns a link_way. */
+LINK_API int32_t link_get_way(char *code);
+
+/* The code for an address like "203.0.113.5" and a password. Returns 0 when there is none. */
+LINK_API int32_t link_write_code(const char *address, const char *password, char *code);
+/* `address` needs 24 letters and `password` needs XL_PASSWORD. Returns 0 when something in it is mistyped. */
+LINK_API int32_t link_read_code(const char *code, char *address, char *password);
+/* One that fits into a code. `password` needs XL_PASSWORD letters. */
+LINK_API int32_t link_make_password(char *password);
 
 #endif

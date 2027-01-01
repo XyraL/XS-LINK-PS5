@@ -7,7 +7,9 @@
 #include "console.h"
 #include "host.h"
 
-#define PROGRAM_VERSION "1.0"
+#define PROGRAM_VERSION "1.1"
+
+static int is_for_all; /* friends from anywhere */
 
 static void copy(char *out, size_t room, const char *text) {
     snprintf(out, room, "%s", text);
@@ -21,6 +23,7 @@ static void show_help(void) {
         "  --port <number>    38600 without this\n"
         "  --no-pvp           players cannot hurt each other\n"
         "  --practice <0-16>  practice players who do what the first player does\n"
+        "  --open             friends from anywhere: asks your router to let them in, and shows a friend code\n"
         "  --settings <file>  reads all of this from a file, with lines like name=My game\n"
         "  --local            only for programs on this computer\n\n"
         "While it runs: list, say <text>, kick <number>, ban <number>, forgive, pvp on, pvp off,\n"
@@ -41,6 +44,8 @@ static int set_option(link_options *out, const char *word, const char *value) {
         out->practice = atoi(value);
     } else if (strcmp(word, "pvp") == 0) {
         out->is_pvp = strcmp(value, "off") != 0;
+    } else if (strcmp(word, "open") == 0) {
+        is_for_all = strcmp(value, "off") != 0;
     } else {
         return 0;
     }
@@ -81,6 +86,8 @@ static int read_options(int count, char **words, link_options *out) {
             out->is_pvp = 0;
         } else if (strcmp(word, "--local") == 0) {
             out->is_local = 1;
+        } else if (strcmp(word, "--open") == 0) {
+            is_for_all = 1;
         } else if (strcmp(word, "--settings") == 0) {
             if (!read_settings(out, value)) {
                 return 0;
@@ -139,6 +146,28 @@ static void show_events(int most_players) {
     }
 }
 
+static void show_way(const link_options *chosen) {
+    static int32_t before;
+    static char code_before[XL_CODE];
+    char code[XL_CODE];
+    const int32_t way = link_get_way(code);
+    if (way == before && strcmp(code, code_before) == 0) {
+        return;
+    }
+    before = way;
+    copy(code_before, sizeof code_before, code);
+    if (way == LINK_WAY_ASKING) {
+        say("Asking your router to let friends in...\n");
+    } else if (way == LINK_WAY_OPEN) {
+        say("Friend code: %s\nFriends pick \"Join with a friend code\" in LINK, wherever they live.\n", code);
+    } else if (way == LINK_WAY_SHARED) {
+        say("Your internet provider gives you no address of your own, so friends can not reach you.\n");
+    } else if (way == LINK_WAY_NO_ANSWER || way == LINK_WAY_REFUSED) {
+        say("Your router %s. Turn on UPnP in its settings, or open UDP port %d there.\n",
+            way == LINK_WAY_REFUSED ? "does not let friends in" : "does not answer", (int)chosen->port);
+    }
+}
+
 /* Returns 0 to stop. */
 static int obey(const char *line) {
     const char *const rest = strchr(line, ' ');
@@ -179,6 +208,9 @@ int main(int count, char **words) {
     if (count == 1 && has_reader()) {
         ask_options(&chosen);
     }
+    if (is_for_all && !chosen.password[0]) {
+        link_make_password(chosen.password); /* it is in the code */
+    }
     switch (link_start(&chosen)) {
     case LINK_GOOD:
         break;
@@ -200,12 +232,20 @@ int main(int count, char **words) {
         say("\"%s\" runs, but this computer has no network.\n", chosen.name);
     }
     say("Type list, say <text> or quit.\n");
+    if (is_for_all && !chosen.is_local) {
+        link_open(0);
+    }
     do {
         link_step();
         show_events(chosen.players);
+        show_way(&chosen);
         pause_for(5);
     } while (!read_line(line, sizeof line) || obey(line));
     link_stop();
+    for (int i = 0; i < 200 && link_get_way(line) == LINK_WAY_CLOSING; i++) {
+        link_step();
+        pause_for(10);
+    }
     say("Stopped.\n");
     return 0;
 }

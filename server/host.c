@@ -3,6 +3,7 @@
 #include <string.h>
 
 #include "../link/xl_bots.h"
+#include "../link/xl_router.h"
 #include "../link/xl_socket.h"
 
 #ifndef LINK_EVENTS
@@ -14,6 +15,8 @@ enum { most_events = LINK_EVENTS, most_at_once = 5000 };
 static xl_server server;
 static xl_bots bots;
 static xl_socket net;
+static xl_router router;
+static char used_password[XL_PASSWORD];
 static int is_running;
 static int port;
 
@@ -88,6 +91,7 @@ int32_t link_start(const link_options *options) {
     first_event = end_event = 0;
     xl_server_start(&server, name, password, options->players, options->is_pvp != 0, random, send_packet, 0);
     server.on_event = on_event;
+    copy(used_password, sizeof used_password, password);
     xl_bots_start(&bots, &server, password);
     xl_bots_set_count(&bots, options->practice);
     is_running = 1;
@@ -98,6 +102,7 @@ void link_stop(void) {
     if (is_running) {
         xl_server_stop(&server);
         xl_socket_close(&net);
+        xl_router_close(&router, xl_clock());
         is_running = 0;
     }
 }
@@ -115,6 +120,7 @@ void link_step(void) {
     uint8_t packet[XL_PACKET + 1];
     xl_address from;
     const uint64_t now = xl_clock();
+    xl_router_update(&router, now);
     if (!is_running) {
         return;
     }
@@ -216,4 +222,65 @@ void link_set_practice(int32_t count) {
     if (is_running) {
         xl_bots_set_count(&bots, count < 0 ? 0 : count > XL_MOST_BOTS ? XL_MOST_BOTS : count);
     }
+}
+
+/* --- Friends from anywhere --- */
+
+void link_open(const char *test_router) {
+    xl_router_places places;
+    memset(&places, 0, sizeof places);
+    if (!is_running || router.state == XL_ROUTER_ASKING || router.state == XL_ROUTER_OPEN) {
+        return;
+    }
+    if (!test_router) {
+        xl_router_open(&router, (uint16_t)port, xl_clock());
+    } else if (xl_read_address(test_router, &places.search)) {
+        xl_read_address("127.0.0.1", &places.own);
+        places.gateways[0] = places.gateways[1] = places.search;
+        xl_router_open_at(&router, (uint16_t)port, &places, xl_clock());
+    }
+}
+
+int32_t link_get_way(char *code) {
+    static const uint8_t problems[] = {LINK_WAY_NONE, LINK_WAY_NO_NETWORK, LINK_WAY_NO_ANSWER, LINK_WAY_REFUSED,
+                                       LINK_WAY_SHARED};
+    code[0] = '\0';
+    switch (router.state) {
+    case XL_ROUTER_ASKING:
+        return LINK_WAY_ASKING;
+    case XL_ROUTER_OPEN:
+        return xl_write_code(&router.outside, used_password, code) ? LINK_WAY_OPEN : LINK_WAY_NONE;
+    case XL_ROUTER_CLOSING:
+        return LINK_WAY_CLOSING;
+    case XL_ROUTER_FAILED:
+        return problems[router.problem];
+    default:
+        return LINK_WAY_NONE;
+    }
+}
+
+int32_t link_write_code(const char *address, const char *password, char *code) {
+    xl_address place;
+    code[0] = '\0';
+    return xl_read_address(address, &place) && xl_write_code(&place, password, code);
+}
+
+int32_t link_read_code(const char *code, char *address, char *password) {
+    xl_address place;
+    address[0] = password[0] = '\0';
+    if (!xl_read_code(code, &place, password)) {
+        return 0;
+    }
+    xl_write_address(&place, address);
+    return 1;
+}
+
+int32_t link_make_password(char *password) {
+    uint8_t random[8];
+    password[0] = '\0';
+    if (!xl_random(random, sizeof random)) {
+        return 0;
+    }
+    xl_make_code_password(random, password);
+    return 1;
 }

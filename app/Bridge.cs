@@ -36,7 +36,10 @@ namespace XyraL.LinkApp
                 ["url"] = a => { MainForm.Open((string)a["url"]); return R(true); },
                 ["copy"] = a => { if (Program.TestHome != null) { File.WriteAllText(Path.Combine(Program.Home, "copied.txt"), (string)a["text"]); return R(true); } try { Clipboard.SetText((string)a["text"]); } catch (System.Runtime.InteropServices.ExternalException) { throw new UserError("Another program holds the clipboard. Try again."); } return R(true); },
                 // the server
-                ["start"] = a => { Server.Start((string)a["name"], (string)a["password"], N(a["players"], 1, 32), N(a["practice"], 0, 16), (bool?)a["pvp"] ?? true); return R(Server.Now()); },
+                ["start"] = a => { Server.Start((string)a["name"], (string)a["password"], N(a["players"], 1, 32), N(a["practice"], 0, 16), (bool?)a["pvp"] ?? true); if ((bool?)a["open"] == true) Server.Open(); return R(Server.Now()); },
+                ["open"] = a => { Server.Open(); return R(Server.Now()); },
+                ["password"] = a => R(Server.MakePassword()),
+                ["code"] = a => { string ip; try { ip = Vps.CheckIp((string)a["address"]).ToString(); } catch (UserError) { return R(null); } return R(Server.Code(ip, (string)a["password"])); },
                 ["stop"] = a => { Server.Stop(); return R(Server.Now()); },
                 ["say"] = a => { Server.Say((string)a["text"]); return R(true); },
                 ["kick"] = a => { Server.Kick((int)a["n"]); return R(true); },
@@ -58,6 +61,7 @@ namespace XyraL.LinkApp
                     var ip = Net.CheckIp((string)a["ip"]); string to = null, password = "";
                     if ((string)a["join"] == "here") { to = Ps5.OwnAddressFor(ip); password = (string)a["password"]; }
                     if ((string)a["join"] == "vps") { to = Vps.CheckIp((string)a["address"]).ToString(); password = (string)a["password"]; }
+                    if ((string)a["join"] == "code") Server.ReadCode((string)a["code"], out to, out password);
                     if ((bool?)a["own"] == true && _file == null) throw new UserError("Pick the file first.");
                     var b = Ps5.Payload((bool?)a["own"] == true ? _file : null, to, password); await Ps5.Send(ip, b, _end.Token); return true;
                 },

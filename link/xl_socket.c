@@ -7,13 +7,14 @@
 #ifdef XL_NO_WINDOWS_HEADERS
 #include "xl_windows.h"
 #else
+#include <bcrypt.h>
 #include <winsock2.h>
 #include <ws2tcpip.h>
-#include <bcrypt.h>
 #endif
 
 typedef int address_size;
 #define close_socket closesocket
+#define NO_SIGNAL 0
 
 static int start_network(void) {
     static int is_started = 0;
@@ -38,6 +39,12 @@ static int was_too_large(void) {
     return WSAGetLastError() == 10040;
 }
 
+/* Nothing is wrong, it only has to be tried again. */
+static int is_too_early(void) {
+    const int error = WSAGetLastError();
+    return error == 10035 || error == 10036 || error == 10057;
+}
+
 uint64_t xl_clock(void) {
     return GetTickCount64();
 }
@@ -49,6 +56,7 @@ int xl_random(void *out, size_t size) {
 #else
 
 #include <arpa/inet.h>
+#include <errno.h>
 #include <fcntl.h>
 #include <netinet/in.h>
 #include <sys/socket.h>
@@ -59,6 +67,7 @@ typedef int SOCKET;
 typedef socklen_t address_size;
 #define INVALID_SOCKET (-1)
 #define close_socket close
+#define NO_SIGNAL MSG_NOSIGNAL /* a connection that is over would end the program */
 
 static int start_network(void) {
     return 1;
@@ -70,6 +79,10 @@ static int never_wait(intptr_t handle) {
 
 static int was_too_large(void) {
     return 0; /* the rest of it is cut off */
+}
+
+static int is_too_early(void) {
+    return errno == EAGAIN || errno == EWOULDBLOCK || errno == EINPROGRESS || errno == ENOTCONN || errno == EINTR;
 }
 
 uint64_t xl_clock(void) {
@@ -147,6 +160,18 @@ int xl_socket_open_local(xl_socket *socket, uint16_t port) {
     return open_at(socket, &here);
 }
 
+int xl_socket_open_from(xl_socket *socket, const xl_address *own) {
+    xl_address here = *own;
+    here.port = 0;
+    if (!open_at(socket, &here)) {
+        return 0;
+    }
+    const struct sockaddr_in place = to_system(&here);
+    setsockopt((SOCKET)socket->handle, IPPROTO_IP, IP_MULTICAST_IF, (const char *)&place.sin_addr,
+               sizeof place.sin_addr);
+    return 1;
+}
+
 void xl_socket_close(xl_socket *socket) {
     if (socket->is_open) {
         close_socket((SOCKET)socket->handle);
@@ -177,8 +202,8 @@ void xl_socket_send(xl_socket *socket, const xl_address *to, const uint8_t *byte
     const struct sockaddr_in place = to_system(to);
     if (socket->is_open) {
         /* One that does not go out is sent again, or is no longer of use. */
-        const long long sent =
-            sendto((SOCKET)socket->handle, (const char *)bytes, (int)size, 0, (const struct sockaddr *)&place, sizeof place);
+        const long long sent = sendto((SOCKET)socket->handle, (const char *)bytes, (int)size, 0,
+                                      (const struct sockaddr *)&place, sizeof place);
         (void)sent;
     }
 }
@@ -214,4 +239,47 @@ void xl_socket_send_all(xl_socket *socket, uint16_t port, const uint8_t *bytes, 
         memcpy(all.ip, own.ip, 3);
         xl_socket_send(socket, &all, bytes, size);
     }
+}
+
+int xl_line_open(xl_line *line, const xl_address *to) {
+    const struct sockaddr_in place = to_system(to);
+    memset(line, 0, sizeof *line);
+    if (!start_network()) {
+        return 0;
+    }
+    const SOCKET handle = socket(AF_INET, SOCK_STREAM, 0);
+    if (handle == INVALID_SOCKET) {
+        return 0;
+    }
+    if (!never_wait((intptr_t)handle) ||
+        (connect(handle, (const struct sockaddr *)&place, sizeof place) != 0 && !is_too_early())) {
+        close_socket(handle);
+        return 0;
+    }
+    line->handle = (intptr_t)handle;
+    line->is_open = 1;
+    return 1;
+}
+
+void xl_line_close(xl_line *line) {
+    if (line->is_open) {
+        close_socket((SOCKET)line->handle);
+        line->is_open = 0;
+    }
+}
+
+long xl_line_send(xl_line *line, const char *bytes, size_t size) {
+    if (!line->is_open) {
+        return -1;
+    }
+    const long long sent = send((SOCKET)line->handle, bytes, (int)size, NO_SIGNAL);
+    return sent > 0 ? (long)sent : sent < 0 && is_too_early() ? 0 : -1;
+}
+
+long xl_line_receive(xl_line *line, char *bytes, size_t room) {
+    if (!line->is_open) {
+        return -1;
+    }
+    const long long got = recv((SOCKET)line->handle, bytes, (int)room, 0);
+    return got > 0 ? (long)got : got < 0 && is_too_early() ? 0 : -1;
 }

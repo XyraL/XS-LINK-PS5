@@ -87,6 +87,40 @@ static void starts_and_stops(void) {
     CHECK(link_start(&options) == LINK_WRONG_OPTIONS);
 }
 
+static void has_codes(void) {
+    char code[XL_CODE];
+    char address[24];
+    char password[XL_PASSWORD];
+    char again[XL_PASSWORD];
+    CHECK(link_make_password(password) && strlen(password) == 7);
+    CHECK(link_write_code("81.2.69.142", password, code));
+    CHECK(link_read_code(code, address, again) && strcmp(again, password) == 0);
+    CHECK(strcmp(address, "81.2.69.142:38600") == 0);
+    CHECK(link_write_code("81.2.69.142:38605", "hunter2", code) && link_read_code(code, address, again) && again[0] == '\0');
+    CHECK(strcmp(address, "81.2.69.142:38605") == 0);
+    CHECK(!link_write_code("81.2.69.142:5000", "", code) && code[0] == '\0');
+    CHECK(!link_write_code("home", "", code) && code[0] == '\0');
+    CHECK(!link_read_code("hello", address, again) && address[0] == '\0');
+}
+
+static void asks_the_router(void) {
+    link_options options = usual();
+    char code[XL_CODE];
+    link_open("127.0.0.1:9"); /* nothing runs */
+    CHECK(link_get_way(code) == LINK_WAY_NONE && code[0] == '\0');
+    CHECK(link_start(&options) == LINK_GOOD);
+    CHECK(link_get_way(code) == LINK_WAY_NONE);
+    link_open("what");
+    CHECK(link_get_way(code) == LINK_WAY_NONE);
+    link_open("127.0.0.1:9"); /* a port that nobody listens on */
+    CHECK(link_get_way(code) == LINK_WAY_ASKING && code[0] == '\0');
+    link_open("127.0.0.1:9");
+    run(100, -1);
+    CHECK(link_get_way(code) == LINK_WAY_ASKING);
+    link_stop();
+    CHECK(link_get_way(code) == LINK_WAY_NONE); /* there is nothing to take back */
+}
+
 static void tells_who_comes_and_goes(void) {
     link_options options = usual();
     link_event event;
@@ -192,6 +226,8 @@ static void forgets_the_oldest_events(void) {
 }
 
 void test_host(void) {
+    has_codes();
+    asks_the_router();
     starts_and_stops();
     tells_who_comes_and_goes();
     keeps_banned_players_out();

@@ -141,6 +141,21 @@ Each player may spend 60 points a second: chat 10, look 5, vehicle 5, animation 
 - When somebody takes the driver's seat, the host makes them the owner, unless the owner still drives.
 - When the owner leaves, somebody else who sits in it becomes the owner. Otherwise it goes.
 
+## Friend code
+
+16 letters that say where a game is, like `7KQF-M2PX-9TRA-4WNB`. Each letter is 5 bits of `0123456789ABCDEFGHJKMNPQRSTVWXYZ`, the highest first. When reading one, take small letters too, I and L as 1, O as 0, and leave out spaces and dashes.
+
+| Bits | |
+|---|---|
+| 32 | IPv4 address |
+| 4 | port minus 38600, 0 to 14 |
+| 34 | password, 0 for none in the code |
+| 10 | check sum |
+
+The password is 7 letters of the same alphabet, and these bits are its last 34. A host with any other password leaves them at 0, and players are asked for it.
+
+The check sum: FNV-1a (32 bits) over the 4 bytes of the address and then the 38 bits after it as 5 bytes, the lowest first. Then `(x ^ x >> 10 ^ x >> 20) & 1023`.
+
 ## Before you give it to the game
 
 Anything can come through a network. Check:

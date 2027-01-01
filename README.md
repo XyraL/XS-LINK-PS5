@@ -2,7 +2,7 @@
 
 # LINK: GTA 6 multiplayer for PS5
 
-Multiplayer for GTA 6 on jailbroken PS5s, for up to 32 players. With or without a mod menu.
+Multiplayer for GTA 6 on jailbroken PS5s, for up to 32 players. At home, or with friends anywhere. With or without a mod menu.
 
 See each other walk, drive and shoot, ride in the same car, chat, and have the same time and weather. It never connects to Rockstar or Sony.
 
@@ -42,9 +42,23 @@ On the PS5, LINK opens with **L1 + R3**.
 
 ![LINK on the PS5](docs/menu.png)
 
-## Friends in other homes
+## Friends anywhere
 
-Rent a small Linux server (VPS) and open **Internet server** in `LINK.exe`. It makes the files and shows the two lines to run. The server needs UDP port 38600.
+One of you hosts and gets a friend code. The others type it in, wherever they live.
+
+1. **Host on a PS5:** open LINK and pick **Host for friends anywhere**. **Host on a PC:** turn **Friends from anywhere can join** on in `LINK.exe`, then start the server.
+2. Your router lets them in, and LINK shows a code like `7KQF-M2PX-9TRA-4WNB`.
+3. Your friends open LINK, pick **Join with a friend code** and type it.
+
+- Each PS5 needs internet. Keep Sony's servers blocked.
+- Only the router of the host matters. It needs UPnP or NAT-PMP switched on.
+- The code has the internet address of the host in it, so give it to friends only.
+- It stays the same until your internet address changes, or until you pick **New friend code**.
+- In the same house as the host, use **Games nearby**. The friend code works as the password there.
+
+### With a VPS
+
+It runs while everybody's PS5 is off, and no router has to let anybody in. Rent a small Linux server and open **Internet server** in `LINK.exe`. It makes the files, shows the two lines to run, and gives you the friend code. The server needs UDP port 38600.
 
 On the server itself, `/etc/link-server/settings` has the name and the password. After a change: `systemctl restart link-server`.
 
@@ -56,6 +70,8 @@ On the server itself, `/etc/link-server/settings` has the name and the password.
 | No games nearby | All must be in the same network. Some routers keep Wi-Fi devices apart ("AP isolation"), turn that off |
 | Nobody can join the server on the PC | Press **Allow LINK** in the program |
 | Nobody can join the VPS | Open UDP port 38600 on the website of your host too |
+| Your router does not answer | Turn on UPnP in the settings of your router, or open UDP port 38600 there for the PS5 or PC that hosts |
+| Friends can not reach you | Your internet provider gives you no address of your own. Let another friend host, or use a VPS |
 | Players jump around | Use a cable, or turn **Players shown** down |
 
 Anything else: [open an issue](https://github.com/XyraL/XS-LINK-PS5/issues) with your firmware, game version and `/data/xyralink/loader.log`.
@@ -78,7 +94,7 @@ xl_player_now(&client, number, now, &their_player);     /* where another one is:
 - [link/xyralink.h](link/xyralink.h): every function
 - [docs/PROTOCOL.md](docs/PROTOCOL.md): every byte, if you would rather write it yourself
 
-To host from your menu, use the `xl_server_` functions in the same way.
+To host from your menu, use the `xl_server_` functions in the same way. For friend codes, add [link/xl_router.h](link/xl_router.h) and [link/xl_code.h](link/xl_code.h).
 
 ## Build
 

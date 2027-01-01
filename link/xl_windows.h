@@ -11,7 +11,10 @@ typedef void *HANDLE;
 
 #define INVALID_SOCKET (~(SOCKET)0)
 #define AF_INET 2
+#define SOCK_STREAM 1
 #define SOCK_DGRAM 2
+#define IPPROTO_IP 0
+#define IP_MULTICAST_IF 9
 #define SOL_SOCKET 0xffff
 #define SO_BROADCAST 0x0020
 #define SO_RCVBUF 0x1002
@@ -51,6 +54,8 @@ XL_FROM_WINDOWS int getsockname(SOCKET socket, struct sockaddr *address, int *si
 XL_FROM_WINDOWS int WSAGetLastError(void);
 XL_FROM_WINDOWS int recvfrom(SOCKET socket, char *bytes, int size, int flags, struct sockaddr *from, int *from_size);
 XL_FROM_WINDOWS int sendto(SOCKET socket, const char *bytes, int size, int flags, const struct sockaddr *to, int to_size);
+XL_FROM_WINDOWS int send(SOCKET socket, const char *bytes, int size, int flags);
+XL_FROM_WINDOWS int recv(SOCKET socket, char *bytes, int size, int flags);
 XL_FROM_WINDOWS uint16_t htons(uint16_t value);
 XL_FROM_WINDOWS uint16_t ntohs(uint16_t value);
 

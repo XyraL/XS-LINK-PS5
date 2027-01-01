@@ -35,6 +35,11 @@ namespace XyraL.LinkApp
         [DllImport(Dll, CallingConvention = C)] static extern int link_bans();
         [DllImport(Dll, CallingConvention = C)] static extern void link_set_pvp(int on);
         [DllImport(Dll, CallingConvention = C)] static extern void link_set_practice(int count);
+        [DllImport(Dll, CallingConvention = C)] static extern void link_open(byte[] router);
+        [DllImport(Dll, CallingConvention = C)] static extern int link_get_way(byte[] code);
+        [DllImport(Dll, CallingConvention = C)] static extern int link_write_code(byte[] address, byte[] password, byte[] code);
+        [DllImport(Dll, CallingConvention = C)] static extern int link_read_code(byte[] code, byte[] address, byte[] password);
+        [DllImport(Dll, CallingConvention = C)] static extern int link_make_password(byte[] password);
 
         // So that Windows wakes the thread on time, also while the window is minimized, and the PC does not fall asleep.
         [DllImport("winmm.dll")] static extern uint timeBeginPeriod(uint ms);
@@ -62,6 +67,21 @@ namespace XyraL.LinkApp
             return b;
         }
         static string Text(byte[] b) { var n = Array.IndexOf(b, (byte)0); return Encoding.ASCII.GetString(b, 0, n < 0 ? b.Length : n); }
+
+        static readonly string[] Ways = { "none", "asking", "open", "none", "network", "answer", "refused", "shared" };
+        /// <summary>A test never gets to the router of this home.</summary>
+        static byte[] Router => Program.TestHome == null ? null : Plain(Environment.GetEnvironmentVariable("LINK_ROUTER") ?? "127.0.0.1:9", 24);
+
+        /// <summary>Asks the router to let friends from anywhere in. They need the friend code.</summary>
+        public void Open() { lock (_lock) link_open(Router); }
+        public string MakePassword() { var b = new byte[32]; if (link_make_password(b) == 0) throw new UserError("Windows gave no random numbers."); return Text(b); }
+        /// <summary>The friend code for a server on the internet.</summary>
+        public string Code(string address, string password) { var b = new byte[24]; return link_write_code(Plain(address, 24), Plain(password, 32), b) == 0 ? null : Text(b); }
+        public void ReadCode(string code, out string address, out string password)
+        {
+            byte[] a = new byte[24], p = new byte[32]; if (link_read_code(Plain(code, 40), a, p) == 0) throw new UserError("Something in that friend code is mistyped. Check each letter.");
+            address = Text(a); password = Text(p);
+        }
 
         public void Start(string name, string password, int players, int practice, bool pvp)
         {
@@ -100,11 +120,15 @@ namespace XyraL.LinkApp
                 if (address != null && address.EndsWith(":" + NormalPort)) address = address.Substring(0, address.IndexOf(':'));
                 if (!_runs) return new { runs = false, address, bans = link_bans() };
                 var all = new List<object>(); var real = 0; for (int i = 0; i < 32; i++) if (link_get(i, out var p) != 0) { real += p.IsPractice == 0 ? 1 : 0; all.Add(new { n = i, name = Text(p.Name), menu = Text(p.Menu), address = Text(p.Address), ping = p.Ping, practice = p.IsPractice != 0, leader = p.IsLeader != 0 }); }
-                _count = real; return new { runs = true, name = _name, address, players = all, most = _most, practice = _practice, pvp = _pvp, bans = link_bans() };
+                var c = new byte[24]; var way = Ways[link_get_way(c)]; _count = real; return new { runs = true, name = _name, address, way, code = Text(c), players = all, most = _most, practice = _practice, pvp = _pvp, bans = link_bans() };
             }
         }
 
-        public void Stop() { if (!_runs) return; _runs = false; _thread.Join(3000); lock (_lock) link_stop(); _emit("server", Now()); }
+        public void Stop()
+        {
+            if (!_runs) return; _runs = false; _thread.Join(3000); lock (_lock) link_stop(); _emit("server", Now());
+            var c = new byte[24]; for (int i = 0; i < 200; i++) { lock (_lock) { if (link_get_way(c) != 3) break; link_step(); } Thread.Sleep(10); } // the router closes its door again
+        }
         public void Say(string text) { lock (_lock) link_say(Plain(text, 128)); }
         public void Kick(int n) { lock (_lock) link_kick(n); }
         public void Ban(int n) { lock (_lock) link_ban(n); }
