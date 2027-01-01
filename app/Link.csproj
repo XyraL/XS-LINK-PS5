@@ -1,0 +1,42 @@
+<Project Sdk="Microsoft.NET.Sdk">
+  <PropertyGroup>
+    <OutputType>WinExe</OutputType>
+    <TargetFramework>net48</TargetFramework>
+    <PlatformTarget>x64</PlatformTarget>
+    <UseWindowsForms>true</UseWindowsForms>
+    <LangVersion>12</LangVersion>
+    <AssemblyName>LINK</AssemblyName>
+    <RootNamespace>XyraL.LinkApp</RootNamespace>
+    <Version>1.0.0</Version>
+    <Company>XyraLScripts</Company>
+    <Product>LINK multiplayer for GTA 6 on PS5</Product>
+    <AssemblyTitle>LINK</AssemblyTitle>
+    <Copyright>XyraLScripts</Copyright>
+    <ApplicationIcon>app.ico</ApplicationIcon>
+    <ApplicationManifest>app.manifest</ApplicationManifest>
+    <IncludeSourceRevisionInInformationalVersion>false</IncludeSourceRevisionInInformationalVersion>
+    <SatelliteResourceLanguages>en</SatelliteResourceLanguages>
+    <DebugType>none</DebugType>
+    <AutoGenerateBindingRedirects>false</AutoGenerateBindingRedirects>
+  </PropertyGroup>
+  <ItemGroup>
+    <PackageReference Include="Microsoft.Web.WebView2" Version="1.0.4443.33" GeneratePathProperty="true" />
+    <PackageReference Include="Newtonsoft.Json" Version="13.0.4" GeneratePathProperty="true" />
+    <PackageReference Include="Microsoft.NETFramework.ReferenceAssemblies.net48" Version="1.0.3" PrivateAssets="all" />
+  </ItemGroup>
+  <ItemGroup>
+    <EmbeddedResource Include="ui\**\*" LogicalName="ui/$([System.String]::Copy('%(RecursiveDir)').Replace('\','/'))%(Filename)%(Extension)" />
+    <EmbeddedResource Include="..\build\LINK.elf" LogicalName="LINK.elf" />
+    <EmbeddedResource Include="..\build\link-host.dll" LogicalName="lib/link-host.dll" />
+    <EmbeddedResource Include="..\build\link-server" LogicalName="linux/link-server" />
+    <EmbeddedResource Include="linux\install.sh" LogicalName="linux/install.sh" />
+    <EmbeddedResource Include="..\LICENSE" LogicalName="linux/src/LICENSE" />
+    <EmbeddedResource Include="..\link\xl_bots.*;..\link\xl_crypto.*;..\link\xl_socket.*;..\link\xl_wire.h;..\link\xyralink.*" LogicalName="linux/src/link/%(Filename)%(Extension)" />
+    <EmbeddedResource Include="..\server\*.c;..\server\*.h" LogicalName="linux/src/server/%(Filename)%(Extension)" />
+    <EmbeddedResource Include="..\licenses\*.txt" LogicalName="ui/licenses/%(Filename)%(Extension)" />
+    <EmbeddedResource Include="$(PkgNewtonsoft_Json)\lib\net45\Newtonsoft.Json.dll" LogicalName="lib/Newtonsoft.Json.dll" />
+    <EmbeddedResource Include="$(PkgMicrosoft_Web_WebView2)\lib\net462\Microsoft.Web.WebView2.Core.dll" LogicalName="lib/Microsoft.Web.WebView2.Core.dll" />
+    <EmbeddedResource Include="$(PkgMicrosoft_Web_WebView2)\lib\net462\Microsoft.Web.WebView2.WinForms.dll" LogicalName="lib/Microsoft.Web.WebView2.WinForms.dll" />
+    <EmbeddedResource Include="$(PkgMicrosoft_Web_WebView2)\runtimes\win-x64\native\WebView2Loader.dll" LogicalName="lib/WebView2Loader.dll" />
+  </ItemGroup>
+</Project>

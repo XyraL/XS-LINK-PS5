@@ -1,0 +1,200 @@
+/* The host that the server and the program with a window share. Everything stays on this computer. */
+#include <string.h>
+
+#include "../link/xl_socket.h"
+#include "../server/host.h"
+#include "xl_test.h"
+
+enum { test_port = 38761 };
+
+static xl_client guest;
+static xl_socket guest_socket;
+
+static void send_guest(void *context, const xl_address *to, const uint8_t *bytes, size_t size) {
+    (void)context;
+    xl_socket_send(&guest_socket, to, bytes, size);
+}
+
+static void ignore_event(void *context, const xl_event *event) {
+    (void)context;
+    (void)event;
+}
+
+static link_options usual(void) {
+    link_options options = {"Test game", "", test_port, 4, 0, 1, 1};
+    return options;
+}
+
+static void join_guest(const char *password) {
+    const xl_address to = {{127, 0, 0, 1}, test_port};
+    uint8_t random[32];
+    xl_random(random, sizeof random);
+    xl_socket_close(&guest_socket);
+    CHECK(xl_socket_open_local(&guest_socket, 0));
+    xl_client_join(&guest, &to, "Anna", password, "Test menu", random, send_guest, ignore_event, 0, xl_clock());
+}
+
+/* Runs both for some milliseconds, or until the guest has this status. */
+static int run(int milliseconds, int wanted) {
+    const uint64_t end = xl_clock() + (uint64_t)milliseconds;
+    while (xl_clock() < end) {
+        uint8_t packet[XL_PACKET + 1];
+        xl_address from;
+        size_t size;
+        link_step();
+        while (guest_socket.is_open && (size = xl_socket_receive(&guest_socket, &from, packet, sizeof packet)) > 0) {
+            xl_client_receive(&guest, &from, packet, size, xl_clock());
+        }
+        if (guest_socket.is_open) {
+            xl_client_update(&guest, xl_clock());
+        }
+        if (wanted >= 0 && (int)guest.status == wanted) {
+            return 1;
+        }
+    }
+    return 0;
+}
+
+static int next_of(int kind, link_event *out) {
+    while (link_next(out)) {
+        if (out->kind == kind) {
+            return 1;
+        }
+    }
+    return 0;
+}
+
+static void starts_and_stops(void) {
+    link_options options = usual();
+    link_player player;
+    CHECK(link_start(&options) == LINK_GOOD);
+    CHECK(link_start(&options) == LINK_RUNS_ALREADY);
+    CHECK(link_count() == 0);
+    CHECK(!link_get(0, &player));
+    CHECK(!link_get(-1, &player));
+    CHECK(!link_get(32, &player));
+    link_stop();
+    link_stop();
+    link_step(); /* nothing happens without a game */
+    link_say("hello");
+    link_kick(0);
+    CHECK(link_start(&options) == LINK_GOOD); /* the port is free again */
+    link_stop();
+    options.players = 33;
+    CHECK(link_start(&options) == LINK_WRONG_OPTIONS);
+    options = usual();
+    options.port = 0;
+    CHECK(link_start(&options) == LINK_WRONG_OPTIONS);
+}
+
+static void tells_who_comes_and_goes(void) {
+    link_options options = usual();
+    link_event event;
+    link_player player;
+    CHECK(link_start(&options) == LINK_GOOD);
+    join_guest("");
+    CHECK(run(3000, XL_JOINED));
+    CHECK(next_of(XL_EVENT_JOINED, &event));
+    CHECK(strcmp(event.name, "Anna") == 0);
+    CHECK(link_get(event.player, &player));
+    CHECK(strcmp(player.name, "Anna") == 0 && strcmp(player.menu, "Test menu") == 0);
+    CHECK(strncmp(player.address, "127.0.0.1", 9) == 0);
+    CHECK(!player.is_practice);
+    CHECK(link_count() == 1);
+
+    CHECK(xl_client_chat(&guest, "hi <b>"));
+    run(200, -1);
+    CHECK(next_of(XL_EVENT_CHAT, &event));
+    CHECK(strcmp(event.name, "Anna") == 0 && strcmp(event.text, "hi <b>") == 0);
+
+    link_kick(event.player);
+    CHECK(run(3000, XL_OFFLINE));
+    CHECK(guest.reason == XL_KICKED);
+    CHECK(next_of(XL_EVENT_LEFT, &event));
+    CHECK(event.reason == XL_KICKED && strcmp(event.name, "Anna") == 0);
+    CHECK(link_bans() == 0);
+    join_guest(""); /* who was only kicked may come back */
+    CHECK(run(3000, XL_JOINED));
+    link_stop();
+    CHECK(run(3000, XL_OFFLINE));
+    CHECK(guest.reason == XL_CLOSED);
+}
+
+static void keeps_banned_players_out(void) {
+    link_options options = usual();
+    link_event event;
+    CHECK(link_start(&options) == LINK_GOOD);
+    join_guest("");
+    CHECK(run(3000, XL_JOINED));
+    CHECK(next_of(XL_EVENT_JOINED, &event));
+    link_ban(event.player);
+    CHECK(run(3000, XL_OFFLINE));
+    CHECK(link_bans() == 1);
+    join_guest("");
+    CHECK(!run(1000, XL_JOINED));
+    CHECK(link_count() == 0);
+    link_forgive();
+    CHECK(link_bans() == 0);
+    join_guest("");
+    CHECK(run(3000, XL_JOINED));
+    link_stop();
+}
+
+static void has_practice_players(void) {
+    link_options options = usual();
+    link_player player;
+    options.practice = 2;
+    options.players = 8;
+    memcpy(options.password, "secret", 7);
+    CHECK(link_start(&options) == LINK_GOOD);
+    join_guest("secret");
+    CHECK(run(3000, XL_JOINED));
+    run(2500, -1);
+    int practice = 0;
+    int real = 0;
+    int number = -1;
+    for (int i = 0; i < XL_MOST_PLAYERS; i++) {
+        if (link_get(i, &player)) {
+            practice += player.is_practice;
+            real += !player.is_practice;
+            number = player.is_practice ? i : number;
+            CHECK(!player.is_practice || player.address[0] == '\0');
+        }
+    }
+    CHECK(practice == 2 && real == 1);
+    link_ban(number); /* goes, and no address is kept for it */
+    CHECK(link_bans() == 0);
+    link_set_practice(0);
+    run(2500, -1);
+    CHECK(link_count() == 1);
+    link_stop();
+}
+
+/* Nobody reads them, as in a program that hangs. */
+static void forgets_the_oldest_events(void) {
+    link_options options = usual();
+    link_event event;
+    int count = 0;
+    CHECK(link_start(&options) == LINK_GOOD);
+    join_guest("");
+    CHECK(run(3000, XL_JOINED));
+    for (int i = 0; i < 12; i++) {
+        xl_client_chat(&guest, i == 11 ? "last" : "x");
+        run(i % 4 == 3 ? 1100 : 20, -1); /* there is a limit for each second */
+    }
+    while (link_next(&event)) {
+        count++;
+    }
+    CHECK(count == LINK_EVENTS); /* the tests have a short list */
+    CHECK(strcmp(event.text, "last") == 0);
+    link_stop();
+    xl_socket_close(&guest_socket);
+}
+
+void test_host(void) {
+    starts_and_stops();
+    tells_who_comes_and_goes();
+    keeps_banned_players_out();
+    has_practice_players();
+    forgets_the_oldest_events();
+}

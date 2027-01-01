@@ -1,0 +1,116 @@
+using System;
+using System.Collections.Generic;
+using System.Globalization;
+using System.Linq;
+using System.Runtime.InteropServices;
+using System.Text;
+using System.Threading;
+
+namespace XyraL.LinkApp
+{
+    /// <summary>The server. It is the same code as the one for Linux, in a DLL, and runs on a thread of its own here.</summary>
+    public sealed class Host : IDisposable
+    {
+        public const int NormalPort = 38600; public static readonly int Port = Program.Port("LINK_PORT", NormalPort);
+
+        [StructLayout(LayoutKind.Sequential)]
+        struct Options { [MarshalAs(UnmanagedType.ByValArray, SizeConst = 24)] public byte[] Name; [MarshalAs(UnmanagedType.ByValArray, SizeConst = 32)] public byte[] Password; public int Port, Players, Practice, IsPvp, IsLocal; }
+        [StructLayout(LayoutKind.Sequential)]
+        struct PlayerNow { public int IsHere, IsPractice, IsLeader, Ping; [MarshalAs(UnmanagedType.ByValArray, SizeConst = 24)] public byte[] Name, Menu, Address; }
+        [StructLayout(LayoutKind.Sequential)]
+        struct Event { public int Kind, Player, Reason; [MarshalAs(UnmanagedType.ByValArray, SizeConst = 24)] public byte[] Name; [MarshalAs(UnmanagedType.ByValArray, SizeConst = 128)] public byte[] Text; }
+
+        const string Dll = "link-host.dll"; const CallingConvention C = CallingConvention.Cdecl;
+        [DllImport("kernel32.dll", CharSet = CharSet.Unicode, SetLastError = true)] static extern IntPtr LoadLibrary(string file);
+        [DllImport(Dll, CallingConvention = C)] static extern int link_start(ref Options options);
+        [DllImport(Dll, CallingConvention = C)] static extern void link_stop();
+        [DllImport(Dll, CallingConvention = C)] static extern void link_step();
+        [DllImport(Dll, CallingConvention = C)] static extern int link_next(out Event e);
+        [DllImport(Dll, CallingConvention = C)] static extern int link_get(int number, out PlayerNow p);
+        [DllImport(Dll, CallingConvention = C)] static extern int link_address(byte[] text);
+        [DllImport(Dll, CallingConvention = C)] static extern void link_say(byte[] text);
+        [DllImport(Dll, CallingConvention = C)] static extern void link_kick(int number);
+        [DllImport(Dll, CallingConvention = C)] static extern void link_ban(int number);
+        [DllImport(Dll, CallingConvention = C)] static extern void link_forgive();
+        [DllImport(Dll, CallingConvention = C)] static extern int link_bans();
+        [DllImport(Dll, CallingConvention = C)] static extern void link_set_pvp(int on);
+        [DllImport(Dll, CallingConvention = C)] static extern void link_set_practice(int count);
+
+        // So that Windows wakes the thread on time, also while the window is minimized, and the PC does not fall asleep.
+        [DllImport("winmm.dll")] static extern uint timeBeginPeriod(uint ms);
+        [DllImport("winmm.dll")] static extern uint timeEndPeriod(uint ms);
+        [DllImport("kernel32.dll")] static extern uint SetThreadExecutionState(uint flags);
+        [StructLayout(LayoutKind.Sequential)] struct Throttling { public uint Version, Control, State; }
+        [DllImport("kernel32.dll")] static extern bool SetProcessInformation(IntPtr process, int what, ref Throttling value, int size);
+        [DllImport("kernel32.dll")] static extern IntPtr GetCurrentProcess();
+
+        readonly Action<string, object> _emit; readonly object _lock = new object(); Thread _thread; volatile bool _runs; string _name = ""; int _most, _practice; bool _pvp; int _count;
+        public Host(Action<string, object> emit) { _emit = emit; if (LoadLibrary(Program.OnDisk(Dll)) == IntPtr.Zero) throw new UserError("Windows did not load the server part of LINK (" + Marshal.GetLastWin32Error() + "). Download the program again."); }
+
+        public bool Runs => _runs; public int Players => _runs ? _count : 0;
+
+        /// <summary>The PS5 only takes plain letters, so é becomes e and everything else a question mark.</summary>
+        public static byte[] Plain(string text, int room)
+        {
+            var b = new byte[room]; var n = 0;
+            foreach (var c in (text ?? "").Trim().Normalize(NormalizationForm.FormD))
+            {
+                if (CharUnicodeInfo.GetUnicodeCategory(c) == UnicodeCategory.NonSpacingMark) continue;
+                if (n == room - 1) break;
+                b[n++] = c >= 32 && c < 127 ? (byte)c : (byte)'?';
+            }
+            return b;
+        }
+        static string Text(byte[] b) { var n = Array.IndexOf(b, (byte)0); return Encoding.ASCII.GetString(b, 0, n < 0 ? b.Length : n); }
+
+        public void Start(string name, string password, int players, int practice, bool pvp)
+        {
+            var o = new Options { Name = Plain(string.IsNullOrWhiteSpace(name) ? "LINK" : name, 24), Password = Plain(password, 32), Port = Port, Players = players, Practice = practice, IsPvp = pvp ? 1 : 0, IsLocal = Program.TestHome != null ? 1 : 0 };
+            int r; lock (_lock) r = link_start(ref o);
+            if (r == 1) throw new UserError($"Something else uses port {Port}. Is a LINK server running already, maybe in another window?");
+            if (r == 3) return;
+            if (r != 0) throw new UserError("The server could not start (" + r + ").");
+            _name = Text(o.Name); _most = players; _practice = practice; _pvp = pvp; _count = 0; _runs = true;
+            var t = new Throttling { Version = 1, Control = 5, State = 0 }; try { SetProcessInformation(GetCurrentProcess(), 4, ref t, Marshal.SizeOf(t)); } catch (EntryPointNotFoundException) { }
+            _thread = new Thread(Loop) { IsBackground = true, Priority = ThreadPriority.AboveNormal, Name = "LINK server" }; _thread.Start();
+        }
+
+        void Loop()
+        {
+            timeBeginPeriod(1); SetThreadExecutionState(0x80000001); var shown = 0;
+            try
+            {
+                while (_runs)
+                {
+                    List<object> news = null;
+                    lock (_lock) { link_step(); while (link_next(out var e) != 0) (news = news ?? new List<object>()).Add(new { kind = e.Kind, player = e.Player, reason = e.Reason, name = Text(e.Name), text = Text(e.Text) }); }
+                    if (news != null) _emit("news", news);
+                    if (news != null || Environment.TickCount - shown > 1000) { shown = Environment.TickCount; _emit("server", Now()); }
+                    Thread.Sleep(5);
+                }
+            }
+            finally { SetThreadExecutionState(0x80000000); timeEndPeriod(1); }
+        }
+
+        public object Now()
+        {
+            lock (_lock)
+            {
+                var b = new byte[24]; var address = Program.TestHome != null ? "127.0.0.1" : link_address(b) != 0 ? Text(b) : null;
+                if (address != null && address.EndsWith(":" + NormalPort)) address = address.Substring(0, address.IndexOf(':'));
+                if (!_runs) return new { runs = false, address, bans = link_bans() };
+                var all = new List<object>(); var real = 0; for (int i = 0; i < 32; i++) if (link_get(i, out var p) != 0) { real += p.IsPractice == 0 ? 1 : 0; all.Add(new { n = i, name = Text(p.Name), menu = Text(p.Menu), address = Text(p.Address), ping = p.Ping, practice = p.IsPractice != 0, leader = p.IsLeader != 0 }); }
+                _count = real; return new { runs = true, name = _name, address, players = all, most = _most, practice = _practice, pvp = _pvp, bans = link_bans() };
+            }
+        }
+
+        public void Stop() { if (!_runs) return; _runs = false; _thread.Join(3000); lock (_lock) link_stop(); _emit("server", Now()); }
+        public void Say(string text) { lock (_lock) link_say(Plain(text, 128)); }
+        public void Kick(int n) { lock (_lock) link_kick(n); }
+        public void Ban(int n) { lock (_lock) link_ban(n); }
+        public void Forgive() { lock (_lock) link_forgive(); _emit("server", Now()); }
+        public void Pvp(bool on) { lock (_lock) { _pvp = on; link_set_pvp(on ? 1 : 0); } }
+        public void Practice(int n) { lock (_lock) { _practice = n; link_set_practice(n); } }
+        public void Dispose() => Stop();
+    }
+}

@@ -1,0 +1,99 @@
+<p align="center"><img src="docs/card.jpg" alt="LINK, GTA 6 multiplayer for PS5 by XyraLScripts" width="100%"></p>
+
+# LINK: GTA 6 multiplayer for PS5
+
+Multiplayer for GTA 6 on jailbroken PS5s, for up to 32 players. With or without a mod menu.
+
+See each other walk, drive and shoot, ride in the same car, chat, and have the same time and weather. It never connects to Rockstar or Sony.
+
+[Download](https://github.com/XyraL/XS-LINK-PS5/releases) · [Website](https://xyralscripts.dev/xs-link-ps5) · [Discord](https://discord.gg/XRURAw4TM2)
+
+| File | |
+|---|---|
+| `LINK.exe` | For Windows: runs a server, sends LINK to your PS5, sets up a server on a VPS |
+| `LINK.elf` | For the PS5: the multiplayer, without a mod menu |
+
+![The LINK program with six players](docs/program.png)
+
+## What it supports
+
+| Game version | Title ID | PS5 firmware |
+|---|---|---|
+| **V3** (`01.003.001`) | `PPSA01547`, `PPSA38500`, `PPSA29660` | 14.40 to 14.42 |
+| **V2** (`01.002.001`) | `PPSA01547`, `PPSA38500` | 14.40 to 14.42 |
+
+Works with PKG and retail (PSN) copies. On retail, load [kstuff-ng 14.xx](https://github.com/Fenix46/kstuff-ng-14.xx/releases) first. Use your own copy of the game.
+
+## Play
+
+Every PS5 needs to be jailbroken, with an ELF loader on port `9021`.
+
+1. Open `LINK.exe` and press **Start the server**. If it says that Windows may keep others out, press **Allow LINK**.
+2. On each PS5, start GTA 6 and load into the world.
+3. In `LINK.exe`, open **Set up a PS5** and press **Send to the PS5**. It joins by itself.
+
+On the PS5, LINK opens with **L1 + R3**.
+
+**Without a PC server:** send `LINK.elf` with any sender. One player picks **Host a game**, the others **Games nearby**.
+
+**With a mod menu:** send the menu first, then `LINK.elf`. Vexx has LINK built in since v1.2 and doesn't need it.
+
+**Alone:** host a game and turn **Practice players** up.
+
+![LINK on the PS5](docs/menu.png)
+
+## Friends in other homes
+
+Rent a small Linux server (VPS) and open **Internet server** in `LINK.exe`. It makes the files and shows the two lines to run. The server needs UDP port 38600.
+
+On the server itself, `/etc/link-server/settings` has the name and the password. After a change: `systemctl restart link-server`.
+
+## Problems
+
+| What you see | Fix |
+|---|---|
+| Windows warns you about `LINK.exe` | Choose **More info**, then **Run anyway**. It isn't signed |
+| No games nearby | All must be in the same network. Some routers keep Wi-Fi devices apart ("AP isolation"), turn that off |
+| Nobody can join the server on the PC | Press **Allow LINK** in the program |
+| Nobody can join the VPS | Open UDP port 38600 on the website of your host too |
+| Players jump around | Use a cable, or turn **Players shown** down |
+
+Anything else: [open an issue](https://github.com/XyraL/XS-LINK-PS5/issues) with your firmware, game version and `/data/xyralink/loader.log`.
+
+## Put it into your menu
+
+Copy the `link` folder into your project. It is plain C, needs no other library and takes no memory of its own. It builds for the PS5 with the payload SDK, and for Windows and Linux.
+
+```c
+xl_client_join(&client, &address, "Name", "password", "My menu", random, send_packet, on_event, 0, now);
+
+/* then, about 100 times a second */
+xl_client_receive(&client, &from, packet, size, now);   /* each packet that came in */
+xl_client_set_state(&client, &my_player, now);          /* where your player is */
+xl_client_update(&client, now);
+xl_player_now(&client, number, now, &their_player);     /* where another one is: move their person there */
+```
+
+- [example/menu.c](example/menu.c): all of it in one small program
+- [link/xyralink.h](link/xyralink.h): every function
+- [docs/PROTOCOL.md](docs/PROTOCOL.md): every byte, if you would rather write it yourself
+
+To host from your menu, use the `xl_server_` functions in the same way.
+
+## Build
+
+```
+make               the server for this computer, build/link-server
+make test          the tests
+make example       the example
+make windows       the server part of LINK.exe, made on Linux with clang and lld
+./build-app.sh     LINK.exe, on Windows with the .NET SDK
+```
+
+`LINK.exe` has `build/LINK.elf` inside. It comes from [Vexx](https://github.com/XyraL/XS-GTA6-PS5), with `make online RELEASE=1`.
+
+## Credits
+
+`LINK.elf` is built on [OpenLeonidaMenu](https://github.com/jamesst20/OpenLeonidaMenu) by James St-Pierre.
+
+[MIT](LICENSE). Licenses of the parts inside are in [licenses](licenses). Not affiliated with Rockstar Games, Take-Two or Sony.
