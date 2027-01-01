@@ -17,6 +17,7 @@
 #include <stdint.h>
 
 #include "xl_crypto.h"
+#include "xl_rules.h"
 
 #ifdef __cplusplus
 extern "C" {
@@ -28,14 +29,17 @@ extern "C" {
 #define XL_MOST_VEHICLES 64
 #define XL_OWN_VEHICLES 8 /* that one player may have */
 #define XL_GUESSERS 32    /* addresses with wrong passwords that a host remembers */
-#define XL_NAME 24     /* with the zero at its end */
-#define XL_PASSWORD 32 /* with the zero at its end */
-#define XL_TEXT 128    /* with the zero at its end */
-#define XL_PLATE 9     /* with the zero at its end */
-#define XL_LOOK 200    /* numbers for what somebody wears */
-#define XL_PARTS 320   /* numbers for what a vehicle has on it */
-#define XL_CUSTOM 256  /* bytes in a message of your own */
-#define XL_PACKET 1200 /* the largest packet */
+#define XL_NAME 24        /* with the zero at its end */
+#define XL_PASSWORD 32    /* with the zero at its end */
+#define XL_TEXT 128       /* with the zero at its end */
+#define XL_PLATE 9        /* with the zero at its end */
+#define XL_LOOK 200       /* numbers for what somebody wears */
+#define XL_PARTS 320      /* numbers for what a vehicle has on it */
+#define XL_CUSTOM 256     /* bytes in a message of your own */
+#define XL_VOICE 240      /* the most bytes in one piece of a voice. xl_voice.h makes them */
+#define XL_TALKERS 6      /* voices that one player gets at the same time */
+#define XL_BANS 64        /* addresses that a host keeps out */
+#define XL_PACKET 1200    /* the largest packet */
 
 #define XL_NOBODY 0xff
 #define XL_NO_VEHICLE 0
@@ -185,7 +189,46 @@ typedef enum xl_event_kind {
     XL_EVENT_ANIMATION,  /* player; animation */
     XL_EVENT_CUSTOM,     /* player; number: the kind, bytes, size */
     XL_EVENT_WORLD,      /* the leader changed the time or weather; see xl_client.world */
+    XL_EVENT_VOICE,      /* player; other: an xl_way, number: goes up by one with each piece; bytes, size */
+    XL_EVENT_ORDER,      /* an admin wants something from you. player: that admin, or XL_NOBODY for the host itself;
+                            number: an xl_order, other: its number; place, text */
+    XL_EVENT_COMMAND,    /* only for the host: what an admin did. player; number: an xl_command, other: their number;
+                            text: to whom */
 } xl_event_kind;
+
+/* How a voice comes. */
+typedef enum xl_way { XL_NEAR, XL_RADIO } xl_way;
+
+/* Who may change what. */
+typedef enum xl_level {
+    XL_GUEST,
+    XL_ADMIN, /* knows the password for admins, or was made one by the owner */
+    XL_OWNER, /* plays on the computer that hosts */
+} xl_level;
+
+/* What admins can do. The numbers stay the same forever. */
+typedef enum xl_command {
+    XL_COMMAND_LOGIN = 1, /* text: the password for admins. Anybody can try */
+    XL_COMMAND_RULE,      /* player: an xl_rule, number: its value */
+    XL_COMMAND_PVP,       /* number: 1 when players can hurt each other */
+    XL_COMMAND_KICK,      /* player */
+    XL_COMMAND_BAN,       /* player. They stay out until the host ends, or forgives them */
+    XL_COMMAND_SILENCE,   /* player, number: 1 to take away their voice and messages */
+    XL_COMMAND_BRING,     /* player, or XL_NOBODY for all: they come to you */
+    XL_COMMAND_FREEZE,    /* player, or XL_NOBODY for all; number: 1 to hold them where they are */
+    XL_COMMAND_HEAL,      /* player, or XL_NOBODY for all */
+    XL_COMMAND_ANNOUNCE,  /* text: large on the screen of everybody */
+    XL_COMMAND_ADMIN,     /* player, number: 1 to make them an admin. Only for the owner */
+    XL_COMMAND_FORGIVE,   /* lets everybody back in who was banned */
+} xl_command;
+
+/* What a menu does for an admin. The numbers stay the same forever. */
+typedef enum xl_order {
+    XL_ORDER_GO = 1, /* to `place` */
+    XL_ORDER_FREEZE, /* other: 1 to stay, 0 to be free again */
+    XL_ORDER_HEAL,
+    XL_ORDER_ANNOUNCE, /* shows `text` */
+} xl_order;
 
 typedef struct xl_event {
     xl_event_kind kind;
@@ -194,6 +237,7 @@ typedef struct xl_event {
     uint32_t number;
     uint32_t other;
     xl_animation animation;
+    xl_vector place;
     char text[XL_TEXT];
     uint8_t bytes[XL_CUSTOM];
 } xl_event;
@@ -224,8 +268,8 @@ typedef struct xl_channel {
     uint8_t send_key[XL_KEY];
     uint8_t receive_key[XL_KEY];
     uint64_t next_number;
-    uint64_t newest;      /* the highest number that came in */
-    uint64_t seen;        /* one bit for each of the 64 before it */
+    uint64_t newest; /* the highest number that came in */
+    uint64_t seen;   /* one bit for each of the 64 before it */
     uint64_t heard_at;
     uint64_t sent_at;
     uint64_t pinged_at;
@@ -252,6 +296,7 @@ typedef struct xl_track {
     double gap;     /* between two of them */
     double delay;   /* how much later than they were sent they are shown */
     double origin;  /* the time of the newest one, which does not start again at 0 */
+    double way;     /* how long they take to get here, in milliseconds */
     xl_moment moments[XL_HISTORY];
 } xl_track;
 
@@ -261,6 +306,7 @@ typedef struct xl_player {
     uint8_t is_here;
     uint8_t has_state;
     uint8_t look_version; /* goes up with every change of the look */
+    uint8_t level;        /* an xl_level */
     uint16_t ping;
     char name[XL_NAME];
     char menu[XL_NAME]; /* the menu that they use */
@@ -285,6 +331,9 @@ typedef struct xl_client {
     uint8_t leader; /* the player whose time and weather count */
     uint8_t is_pvp;
     uint8_t most_players;
+    uint8_t level;          /* your own xl_level */
+    uint32_t rules_version; /* goes up with every change of the rules or of is_pvp */
+    uint16_t rules[XL_RULES];
     char server_name[XL_NAME];
     xl_player players[XL_MOST_PLAYERS];
     xl_vehicle vehicles[XL_MOST_VEHICLES];
@@ -326,6 +375,12 @@ typedef struct xl_client {
         uint32_t state_time;
     } own[XL_OWN_VEHICLES];
     uint64_t built_at; /* when the last build was sent */
+    uint8_t hears;     /* voices */
+    uint8_t channel_of_radio;
+    uint8_t is_hearing_told;
+    uint64_t hearing_told_at;
+    uint16_t voice_count;
+    uint64_t updated_at;
 } xl_client;
 
 /* `random` must be random bytes, never used before. `menu` is the name of your menu. Times are in milliseconds, of any
@@ -343,12 +398,12 @@ void xl_client_update(xl_client *client, uint64_t now);
 void xl_client_leave(xl_client *client);
 
 /* What your own player does. `time` tells when it was so, in milliseconds of any clock, as long as it is always the
- * same one. As often as you like: it is sent 20 times a second. */
+ * same one. As often as you like: it is sent about 30 times a second. */
 void xl_client_set_state(xl_client *client, const xl_player_state *state, uint32_t time);
 void xl_client_set_look(xl_client *client, const xl_look *look);
 
-/* A vehicle that the others should see. You move it until somebody else drives it. Returns its id, or XL_NO_VEHICLE when
- * there are too many. */
+/* A vehicle that the others should see. You move it until somebody else drives it. Returns its id, or XL_NO_VEHICLE
+ * when there are too many. */
 uint16_t xl_client_add_vehicle(xl_client *client, const xl_build *build);
 void xl_client_set_build(xl_client *client, uint16_t vehicle, const xl_build *build);
 void xl_client_set_vehicle(xl_client *client, uint16_t vehicle, const xl_vehicle_state *state, uint32_t time);
@@ -366,6 +421,14 @@ int xl_client_animate(xl_client *client, const xl_animation *animation);
 int xl_client_custom(xl_client *client, uint8_t player, uint32_t kind, const void *bytes, size_t size);
 /* Only the leader's counts. */
 int xl_client_set_world(xl_client *client, const xl_world *world);
+/* See xl_command for what it needs. The host ignores what you may not do. */
+int xl_client_command(xl_client *client, xl_command command, uint8_t player, uint32_t number, const char *text);
+
+/* Whether you want to hear the others. `radio` is your channel from 1 on, or 0 for none. It stays like that. */
+void xl_client_listen(xl_client *client, int is_on, uint8_t radio);
+/* One piece of your voice, which goes out at once. The host gives it to those who listen and are near enough, or are on
+ * the same radio channel. */
+void xl_client_talk(xl_client *client, xl_way way, const void *bytes, size_t size);
 
 /* Where somebody is now, between what came in. Return 0 when nothing is known. */
 int xl_player_now(const xl_client *client, uint8_t player, uint64_t now, xl_player_state *out);
@@ -380,6 +443,17 @@ typedef struct xl_member {
     uint8_t cannot_lead;
     uint8_t turn;         /* from 1 on, another one for each who gets this place */
     uint8_t left_because; /* of the last one in this place */
+    uint8_t knows_orders; /* their menu does what admins want */
+    uint8_t level;
+    uint8_t is_silent;
+    uint8_t hears; /* voices */
+    uint8_t radio; /* their channel, or 0 */
+    uint64_t hears_at;
+    struct {
+        uint8_t player;
+        uint64_t at;       /* when the last piece went to them */
+    } talkers[XL_TALKERS]; /* whom they hear at the moment */
+    int32_t voices_left;   /* pieces that one may send in a second */
     xl_address address;
     uint8_t open_key[XL_KEY];
     char name[XL_NAME];
@@ -388,7 +462,7 @@ typedef struct xl_member {
     xl_player_state state;
     uint32_t state_time;
     uint32_t state_number; /* goes up with every state */
-    uint32_t number; /* who came first has the lowest */
+    uint32_t number;       /* who came first has the lowest */
     uint64_t budget_at;
     uint64_t pings_at;
     int32_t packets_left; /* of what one may send in a second */
@@ -404,6 +478,7 @@ typedef struct xl_member {
     uint8_t told_owner[XL_MOST_VEHICLES];
     uint32_t told_move[XL_MOST_VEHICLES];
     uint64_t told_move_at[XL_MOST_VEHICLES];
+    uint8_t told_level[XL_MOST_PLAYERS];
     uint8_t told_leader;
     uint8_t told_settings;
     uint8_t told_world;
@@ -431,22 +506,32 @@ typedef struct xl_server {
     uint8_t settings_version;
     uint8_t world_version;
     uint8_t has_world;
+    uint8_t is_crowded;
+    uint8_t has_admin_password;
+    uint16_t rules[XL_RULES];
+    uint8_t bans[XL_BANS][4];
+    int32_t ban_count;
     xl_world world;
+    double clock;          /* in seconds since midnight, when the host has the time */
+    uint64_t world_at;     /* when it was told the last time */
+    uint64_t weather_at;   /* when it changes by itself */
+    uint32_t weather_turn; /* goes up with every change */
     xl_send send;
     void *context;
-    void (*on_event)(void *context, const xl_event *event); /* may be 0; joined, left and chat, for a log */
+    void (*on_event)(void *context, const xl_event *event); /* may be 0; joined, left, chat and command, for a log */
     uint64_t updated_at;
     uint8_t secret[XL_KEY];
     uint8_t open_key[XL_KEY];
     uint8_t cookie_key[XL_KEY];
     uint8_t password_hash[XL_HASH];
+    uint8_t admin_hash[XL_HASH];
     uint32_t cookie_count;
     uint8_t used_cookies[64][8];
     uint32_t next_used;
     struct {
         uint8_t ip[4];
         uint32_t count;
-        uint64_t at; /* the last time */
+        uint64_t at;         /* the last time */
     } guessers[XL_GUESSERS]; /* who sent a wrong password */
     uint32_t next_number;
     xl_member members[XL_MOST_PLAYERS];
@@ -467,6 +552,16 @@ void xl_server_set_pvp(xl_server *server, int is_on);
 void xl_server_kick(xl_server *server, uint8_t player);
 /* A chat line from the host itself. */
 void xl_server_say(xl_server *server, const char *text);
+
+/* What is out of range becomes the nearest that is not. */
+void xl_server_set_rule(xl_server *server, int rule, uint32_t value);
+/* Empty for none. Then only the owner makes admins. */
+void xl_server_set_admin_password(xl_server *server, const char *password);
+void xl_server_set_level(xl_server *server, uint8_t player, xl_level level);
+/* The same as an admin would do, for the host itself. Bringing needs somebody who plays, so that does nothing. */
+void xl_server_command(xl_server *server, xl_command command, uint8_t player, uint32_t number, const char *text);
+/* Also for an address that is not here. */
+void xl_server_ban_address(xl_server *server, const uint8_t ip[4]);
 
 const char *xl_reason_text(xl_reason reason);
 

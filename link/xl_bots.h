@@ -25,14 +25,14 @@ typedef struct xl_bot {
     struct xl_bots *all;
     uint8_t is_here;
     uint8_t has_look;
-    uint8_t is_riding;   /* in the vehicle of the one who is followed */
+    uint8_t is_riding; /* in the vehicle of the one who is followed */
     uint8_t health;
-    double at;           /* in the time of the record */
+    double at; /* in the time of the record */
     uint64_t holds_since;
     uint64_t dead_until;
     uint64_t says_at;
     uint64_t parked_at;
-    uint16_t vehicle;    /* of its own */
+    uint16_t vehicle; /* of its own */
     xl_player_state state;
     xl_vehicle_state vehicle_state;
     char says[XL_TEXT];
@@ -48,7 +48,7 @@ typedef struct xl_bots {
     uint8_t followed_turn;
     uint32_t last_number;
     uint32_t first;
-    uint32_t end;     /* both go up forever */
+    uint32_t end; /* both go up forever */
     uint64_t now;
     uint64_t newest_at; /* when the last state came in */
     uint64_t added_at;

@@ -1,5 +1,15 @@
 # Changelog
 
+## v1.2
+
+- Voice chat: those who are near hear you, and a radio reaches everybody on your channel
+- Server settings for everybody: roleplay, world and fun, on the PS5 and in `LINK.exe`
+- Admins with a password of their own: change the settings, announce, bring, hold, heal, silence and ban
+- `LINK.exe` works with playit.gg, for when your router lets nobody in
+- A server on a VPS keeps its rules and bans, and its time goes on
+- Triangle gets you into the car of somebody else, and no longer pulls them out
+- Others move smoother, with less delay
+
 ## v1.1
 
 - Friends anywhere: the host gets a friend code, and the others join with it from any home. Your router is asked to let them in (UPnP or NAT-PMP)

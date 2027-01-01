@@ -98,7 +98,9 @@ static void has_codes(void) {
     CHECK(strcmp(address, "81.2.69.142:38600") == 0);
     CHECK(link_write_code("81.2.69.142:38605", "hunter2", code) && link_read_code(code, address, again) && again[0] == '\0');
     CHECK(strcmp(address, "81.2.69.142:38605") == 0);
-    CHECK(!link_write_code("81.2.69.142:5000", "", code) && code[0] == '\0');
+    CHECK(link_write_code("203.0.113.25:41234", password, code) && strlen(code) == 24);
+    CHECK(link_read_code(code, address, again) && strcmp(again, password) == 0);
+    CHECK(strcmp(address, "203.0.113.25:41234") == 0);
     CHECK(!link_write_code("home", "", code) && code[0] == '\0');
     CHECK(!link_read_code("hello", address, again) && address[0] == '\0');
 }
@@ -174,6 +176,41 @@ static void keeps_banned_players_out(void) {
     link_stop();
 }
 
+static void keeps_rules(void) {
+    link_options options = {"Rules", "", 38754, 8, 0, 1, 1};
+    link_rule rule;
+    link_event event;
+    char address[24];
+    const uint32_t before = link_changes();
+    CHECK(link_get_rule(XL_RULE_JUMP, &rule) && strcmp(rule.key, "jump") == 0 && rule.value == 0 && rule.most == 20);
+    CHECK(!link_get_rule(XL_RULES, &rule) && !link_get_rule(-1, &rule));
+    CHECK(link_set_rule("jump", "6") && link_set_rule("police", "off") && link_set_rule("clock", "21:30"));
+    CHECK(!link_set_rule("jump", "600") && !link_set_rule("jmp", "6") && !link_set_rule("jump", ""));
+    CHECK(link_ban_address("203.0.113.9") && !link_ban_address("nobody") && link_bans() == 1);
+    CHECK(link_changes() != before);
+    CHECK(link_start(&options) == LINK_GOOD);
+    CHECK(link_get_rule(XL_RULE_JUMP, &rule) && rule.value == 6 && strcmp(rule.text, "6") == 0);
+    CHECK(link_get_rule(XL_RULE_POLICE, &rule) && strcmp(rule.text, "off") == 0);
+    CHECK(link_get_ban(0, address) && strcmp(address, "203.0.113.9") == 0 && !link_get_ban(1, address));
+    link_command(XL_COMMAND_RULE, XL_RULE_CARS, 2, "");
+    CHECK(link_next(&event) && event.kind == XL_EVENT_COMMAND && strcmp(event.text, "sets cars to crazy") == 0);
+    CHECK(strcmp(event.name, "Rules") == 0 && event.player == -1);
+    link_command(XL_COMMAND_PVP, 0, 0, "");
+    CHECK(link_next(&event) && strcmp(event.text, "stops players from hurting each other") == 0 && !link_get_pvp());
+    link_command(99, 0, 0, "");
+    link_command(XL_COMMAND_KICK, 5, 0, "");
+    CHECK(!link_next(&event));
+    link_stop();
+    CHECK(link_get_rule(XL_RULE_CARS, &rule) && rule.value == 2 && link_bans() == 1);
+    link_forgive();
+    CHECK(link_bans() == 0);
+    for (int i = 0; i < XL_RULES; i++) { /* as before, for the other tests */
+        char text[16];
+        xl_write_rule(i, xl_rule_about(i)->normal, text);
+        CHECK(link_get_rule(i, &rule) && link_set_rule(rule.key, text));
+    }
+}
+
 static void has_practice_players(void) {
     link_options options = usual();
     link_player player;
@@ -231,6 +268,7 @@ void test_host(void) {
     starts_and_stops();
     tells_who_comes_and_goes();
     keeps_banned_players_out();
+    keeps_rules();
     has_practice_players();
     forgets_the_oldest_events();
 }

@@ -17,6 +17,7 @@ enum {
     player_record = 0x10,
     vehicle_record = 0x11,
     pings_record = 0x12,
+    voice_record = 0x13,
     stream_record = 0x20,
     confirm_record = 0x21,
 };
@@ -37,30 +38,41 @@ enum {
     custom_message = 0x4b,
     world_message = 0x4c,
     leader_message = 0x4d,
+    command_message = 0x50,
+    level_message = 0x51,
+    order_message = 0x52,
 };
 
 enum {
     header_size = 6,
-    open_size = 10, /* of an encrypted packet: what can be read by everybody */
+    open_size = 10,    /* of an encrypted packet: what can be read by everybody */
     asking_size = 128, /* an answer is never longer than the question */
     cookie_size = 24,
     join_body_size = 64, /* two names, flags and room for more */
     cannot_lead_flag = 1,
+    knows_orders_flag = 2,
+    hears_flag = 1, /* in a voice record */
 };
 
 enum {
-    state_every = 50, /* milliseconds */
+    state_every = 25, /* milliseconds, and then with the next update */
     send_every = 20,
+    forward_every = 10, /* for the host, while there are few players */
+    crowd = 13,         /* players from which on it sends less of each */
     ask_every = 300,
     give_up_after = 6000,
     lost_after = 10000,
     ping_every = 1000,
     quiet_at_most = 250,
     cookie_lasts = 10000,
+    hearing_every = 2000, /* a listener says so, as long as it is so */
+    hearing_lasts = 6000,
+    talking_lasts = 400, /* for the host, after the last piece of a voice */
+    world_every = 10000, /* when the host has the time */
 };
 
 /* What one player may send in a second. */
-enum { most_packets = 300, most_messages = 60 };
+enum { most_packets = 300, most_messages = 60, most_voices = 70 };
 
 static const uint8_t magic[4] = {'X', 'L', 'N', 'K'};
 
@@ -297,9 +309,8 @@ static int take_stream(xl_stream *stream, uint32_t offset, const uint8_t *bytes,
         stream->message_size += (uint32_t)part;
         bytes += part;
         size -= part;
-        const size_t body = stream->message_size < 3
-                                ? 0
-                                : (size_t)stream->message[1] + ((size_t)stream->message[2] << 8);
+        const size_t body =
+            stream->message_size < 3 ? 0 : (size_t)stream->message[1] + ((size_t)stream->message[2] << 8);
         if (stream->message_size >= 3 && stream->message_size == 3 + body) {
             xl_reader reader = xl_read_from(stream->message + 3, body);
             const int type = stream->message[0];
@@ -389,8 +400,7 @@ static int open_packet(xl_channel *channel, uint8_t *bytes, size_t size, xl_read
         }
     }
     const size_t inner = size - open_size - XL_TAG;
-    if (!xl_open(channel->receive_key, number, bytes, open_size, bytes + open_size, inner,
-                 bytes + open_size + inner)) {
+    if (!xl_open(channel->receive_key, number, bytes, open_size, bytes + open_size, inner, bytes + open_size + inner)) {
         return 0;
     }
     if (number > channel->newest) {
@@ -421,8 +431,7 @@ static int next_record(xl_reader *records, int *type, xl_reader *body) {
 }
 
 /* What both sides treat the same. Returns 1 when it was one of those, and -1 for nonsense. */
-static int take_common(xl_channel *channel, int type, xl_reader *body, on_message handle, void *context,
-                       uint64_t now) {
+static int take_common(xl_channel *channel, int type, xl_reader *body, on_message handle, void *context, uint64_t now) {
     if (type == ping_record) {
         channel->echo = xl_get32(body);
         channel->has_echo = 1;
@@ -673,7 +682,7 @@ static int get_build(xl_reader *reader, xl_build *build) {
 /* --- What came in, and what to show now --- */
 
 /* Returns NULL for one that is old. */
-static xl_moment *new_moment(xl_track *track, uint32_t time, uint64_t now) {
+static xl_moment *new_moment(xl_track *track, uint32_t time, double way, uint64_t now) {
     enum { restarted = 5000 };
     if (track->count > 0) {
         const int32_t step = (int32_t)(time - track->moments[track->newest].time);
@@ -692,8 +701,9 @@ static xl_moment *new_moment(xl_track *track, uint32_t time, uint64_t now) {
         track->origin = (double)time;
         track->ahead = here - track->origin;
         track->late = 15.0;
-        track->gap = state_every;
-        track->delay = 90.0;
+        track->gap = 33.0;
+        track->delay = 70.0;
+        track->way = way;
         track->newest = -1;
     }
     const double away = here - track->origin - track->ahead;
@@ -704,9 +714,11 @@ static xl_moment *new_moment(xl_track *track, uint32_t time, uint64_t now) {
         track->late += (away - track->late) * (away > track->late ? 0.3 : 0.01);
     }
     double wanted = (track->gap * 1.2) + track->late + 10.0;
-    wanted = wanted < 60.0 ? 60.0 : wanted > 500.0 ? 500.0 : wanted;
+    wanted = wanted < 50.0 ? 50.0 : wanted > 500.0 ? 500.0 : wanted;
     const double change = wanted - track->delay;
     track->delay += change > 6.0 ? 6.0 : change < -2.0 ? -2.0 : change;
+    const double longer = way - track->way;
+    track->way += longer > 1.0 ? 1.0 : longer < -1.0 ? -1.0 : longer; /* a jump of it would be one of what is shown */
 
     track->newest = (track->newest + 1) % XL_HISTORY;
     track->count += track->count < XL_HISTORY ? 1 : 0;
@@ -721,12 +733,13 @@ typedef struct span {
     float seconds;       /* between them, or since the newest one */
 } span;
 
-static int find_span(const xl_track *track, uint64_t now, span *out) {
+/* `sooner` is in milliseconds. */
+static int find_span(const xl_track *track, uint64_t now, double sooner, span *out) {
     if (track->count == 0) {
         return 0;
     }
     /* Before the newest one. */
-    const double before = track->origin - ((double)now - track->ahead - track->delay);
+    const double before = track->origin - ((double)now - track->ahead - track->delay + sooner);
     const xl_moment *later = NULL;
     const uint32_t newest = track->moments[track->newest].time;
     for (int i = 0; i < track->count; i++) {
@@ -754,9 +767,23 @@ static int find_span(const xl_track *track, uint64_t now, span *out) {
     return 1;
 }
 
+/* What somebody does now gets here later, and is shown later still to be smooth. So it is shown a bit ahead of what is
+ * known: a vehicle where it must be by now, as it cannot turn or stop at once, and somebody on foot a part of that. */
+static double sooner_by(const xl_track *track, double share, double most) {
+    const double way = track->way * share;
+    return (track->delay * share) + (way < most ? way : most);
+}
+
+/* From them to the host and from there to us. Both pings have a wait for the next turn in them. */
+static double way_from(const xl_client *client, uint8_t player) {
+    const uint32_t both = client->channel.ping + (player < XL_MOST_PLAYERS ? client->players[player].ping : 0);
+    const double way = ((double)(both < 1000 ? both : 1000) * 0.5) - 10.0;
+    return way > 0.0 ? way : 0.0;
+}
+
 /* Goes on for a moment when nothing comes in, and then stands still. */
 static float guessed_seconds(const span *at, int *is_over) {
-    const float longest = 0.25F;
+    const float longest = 0.45F;
     *is_over = at->seconds > longest;
     return at->seconds < longest ? at->seconds : longest;
 }
@@ -787,8 +814,8 @@ static xl_vector between_vectors(const xl_vector *a, const xl_vector *b, float s
     return out;
 }
 
-static xl_vector along_curve(const xl_vector *a, const xl_vector *b, const xl_vector *speed_a,
-                             const xl_vector *speed_b, const span *at) {
+static xl_vector along_curve(const xl_vector *a, const xl_vector *b, const xl_vector *speed_a, const xl_vector *speed_b,
+                             const span *at) {
     xl_vector out;
     if (at->seconds > 0.4F) {
         return between_vectors(a, b, at->share);
@@ -815,7 +842,7 @@ static void go_on(xl_vector *position, xl_vector *velocity, const span *at) {
 int xl_player_now(const xl_client *client, uint8_t player, uint64_t now, xl_player_state *out) {
     span at;
     if (player >= XL_MOST_PLAYERS || !client->players[player].is_here ||
-        !find_span(&client->players[player].track, now, &at)) {
+        !find_span(&client->players[player].track, now, sooner_by(&client->players[player].track, 0.5, 60.0), &at)) {
         return 0;
     }
     const xl_player_state *const a = &at.from->state.player;
@@ -851,18 +878,67 @@ static void turn_on(xl_rotation *rotation, const xl_vector *spin, float seconds)
     }
 }
 
+/* By how much its speed has changed a second lately, as it goes on braking or turning. */
+static xl_vector change_of(const xl_track *track) {
+    enum { shortest = 45 };
+    const float most = 14.0F; /* more is a crash */
+    const xl_moment *const newest = &track->moments[track->newest];
+    xl_vector change = {0.0F, 0.0F, 0.0F};
+    for (int i = 1; i < track->count; i++) {
+        const xl_moment *const before = &track->moments[(track->newest - i + XL_HISTORY) % XL_HISTORY];
+        const uint32_t length = newest->time - before->time;
+        if (length < shortest) {
+            continue;
+        }
+        const xl_vector *const a = &before->state.vehicle.velocity;
+        const xl_vector *const b = &newest->state.vehicle.velocity;
+        const float times = 1000.0F / (float)length;
+        if (length < 4 * shortest && distance_squared(a, b) * times * times < most * most) {
+            change.x = (b->x - a->x) * times;
+            change.y = (b->y - a->y) * times;
+        }
+        break;
+    }
+    return change;
+}
+
+/* Along that curve, but never back: what brakes stands still at last. */
+static void go_on_curved(xl_vector *position, xl_vector *velocity, const xl_vector *change, const span *at) {
+    int is_over = 0;
+    const float all = guessed_seconds(at, &is_over);
+    const float square = (change->x * change->x) + (change->y * change->y);
+    const float along = (velocity->x * change->x) + (velocity->y * change->y);
+    const float stops = along < 0.0F && square > 0.01F ? -along / square : all;
+    const float seconds = all < stops ? all : stops;
+    position->x += change->x * seconds * seconds * 0.5F;
+    position->y += change->y * seconds * seconds * 0.5F;
+    velocity->x += change->x * seconds;
+    velocity->y += change->y * seconds;
+    position->x += (velocity->x - (change->x * seconds)) * seconds;
+    position->y += (velocity->y - (change->y * seconds)) * seconds;
+    position->x += velocity->x * (all - seconds);
+    position->y += velocity->y * (all - seconds);
+    position->z += velocity->z * all;
+    if (is_over) {
+        velocity->x = 0.0F;
+        velocity->y = 0.0F;
+        velocity->z = 0.0F;
+    }
+}
+
 int xl_vehicle_now(const xl_client *client, const xl_vehicle *vehicle, uint64_t now, xl_vehicle_state *out) {
     span at;
     (void)client;
-    if (!vehicle->is_here || !find_span(&vehicle->track, now, &at)) {
+    if (!vehicle->is_here || !find_span(&vehicle->track, now, sooner_by(&vehicle->track, 1.0, 200.0), &at)) {
         return 0;
     }
     const xl_vehicle_state *const a = &at.from->state.vehicle;
     *out = *a;
     if (!at.to) {
         int is_over = 0;
+        const xl_vector change = change_of(&vehicle->track);
         turn_on(&out->rotation, &out->spin, guessed_seconds(&at, &is_over));
-        go_on(&out->position, &out->velocity, &at);
+        go_on_curved(&out->position, &out->velocity, &change, &at);
         if (is_over) {
             out->spin = out->velocity;
         }
@@ -940,6 +1016,9 @@ void xl_client_join(xl_client *client, const xl_address *server, const char *nam
     copy_text(client->menu, menu, sizeof client->menu);
     if (client->name[0] == '\0') {
         copy_text(client->name, "Player", sizeof client->name);
+    }
+    for (int i = 0; i < XL_RULES; i++) {
+        client->rules[i] = xl_rule_about(i)->normal;
     }
 }
 
@@ -1041,6 +1120,33 @@ static int take_vehicle(xl_client *client, xl_reader *body) {
     return 1;
 }
 
+/* Hosts of an older version tell no rules, and those of a newer one more than we know. */
+static int take_settings(xl_client *client, xl_reader *body) {
+    client->is_pvp = xl_get8(body);
+    client->most_players = xl_get8(body);
+    while (xl_rest(body) >= 3) {
+        const int rule = xl_get8(body);
+        const uint16_t value = xl_get16(body);
+        const xl_rule_info *const about = xl_rule_about(rule);
+        if (rule < XL_RULES && value >= about->least && value <= about->most) {
+            client->rules[rule] = value;
+        }
+    }
+    client->rules_version++;
+    return !body->is_bad;
+}
+
+static int take_level(xl_client *client, xl_reader *body) {
+    const uint8_t player = xl_get8(body);
+    const uint8_t level = xl_get8(body);
+    if (body->is_bad || player >= XL_MOST_PLAYERS) {
+        return 0;
+    }
+    client->players[player].level = level;
+    client->level = player == client->me ? level : client->level;
+    return 1;
+}
+
 static int take_client_message(void *context, int type, xl_reader *body) {
     xl_client *const client = (xl_client *)context;
     xl_event event;
@@ -1061,9 +1167,17 @@ static int take_client_message(void *context, int type, xl_reader *body) {
     }
     switch (type) {
     case settings_message:
-        client->is_pvp = xl_get8(body);
-        client->most_players = xl_get8(body);
-        return !body->is_bad;
+        return take_settings(client, body);
+    case level_message:
+        return take_level(client, body);
+    case order_message:
+        event.kind = XL_EVENT_ORDER;
+        event.number = xl_get8(body);
+        event.player = xl_get8(body);
+        event.other = xl_get16(body);
+        event.place = get_vector(body);
+        xl_get_text(body, event.text, sizeof event.text);
+        break;
     case player_message: {
         event.player = xl_get8(body);
         if (event.player >= XL_MOST_PLAYERS) {
@@ -1181,7 +1295,7 @@ static void take_client_record(xl_client *client, int type, xl_reader *body, uin
         if (body->is_bad || id >= XL_MOST_PLAYERS || !client->players[id].is_here) {
             return;
         }
-        xl_moment *const moment = new_moment(&client->players[id].track, time, now);
+        xl_moment *const moment = new_moment(&client->players[id].track, time, way_from(client, id), now);
         if (moment) {
             moment->state.player = state;
             client->players[id].has_state = 1;
@@ -1195,7 +1309,7 @@ static void take_client_record(xl_client *client, int type, xl_reader *body, uin
         if (body->is_bad || !vehicle || vehicle->owner == client->me) {
             return;
         }
-        xl_moment *const moment = new_moment(&vehicle->track, time, now);
+        xl_moment *const moment = new_moment(&vehicle->track, time, way_from(client, vehicle->owner), now);
         if (moment) {
             moment->state.vehicle = state;
             vehicle->has_state = 1;
@@ -1208,6 +1322,20 @@ static void take_client_record(xl_client *client, int type, xl_reader *body, uin
                 client->players[id].ping = ping;
             }
         }
+    } else if (type == voice_record) {
+        xl_event event;
+        memset(&event, 0, sizeof event);
+        event.kind = XL_EVENT_VOICE;
+        event.player = xl_get8(body);
+        event.other = xl_get8(body);
+        event.number = xl_get16(body);
+        event.size = (uint16_t)xl_rest(body);
+        if (body->is_bad || !client->hears || event.size > XL_VOICE || event.player >= XL_MOST_PLAYERS ||
+            !client->players[event.player].is_here) {
+            return;
+        }
+        xl_get(body, event.bytes, event.size);
+        tell_client(client, &event);
     } else if (type == bye_record) {
         const uint8_t reason = xl_get8(body);
         stop_client(client, reason == XL_KICKED ? XL_KICKED : XL_CLOSED);
@@ -1275,8 +1403,8 @@ void xl_client_receive(xl_client *client, const xl_address *from, uint8_t *bytes
         xl_get(&reader, key, sizeof key);
         const uint8_t reason = xl_get8(&reader);
         if (!reader.is_bad && memcmp(key, client->open_key, sizeof key) == 0) {
-            stop_client(client, reason == XL_FULL || reason == XL_WRONG_PASSWORD ? (xl_reason)reason
-                                                                                 : XL_OTHER_VERSION);
+            stop_client(client,
+                        reason == XL_FULL || reason == XL_WRONG_PASSWORD ? (xl_reason)reason : XL_OTHER_VERSION);
         }
     }
 }
@@ -1302,7 +1430,7 @@ static void ask_to_join(xl_client *client, uint64_t now) {
     const size_t open = (size_t)(writer.at - out);
     xl_put_text(&writer, client->name, sizeof client->name);
     xl_put_text(&writer, client->menu, sizeof client->menu);
-    xl_put8(&writer, client->cannot_lead ? cannot_lead_flag : 0);
+    xl_put8(&writer, (client->cannot_lead ? cannot_lead_flag : 0) | knows_orders_flag);
     /* Always as long, so that it tells nothing about the name. */
     const size_t inner = join_body_size;
     memset(writer.at, 0, (size_t)(out + open + inner - writer.at));
@@ -1372,8 +1500,30 @@ static void put_client_states(xl_client *client, packet *out, uint64_t now) {
     client->stated_at = now;
 }
 
+/* That we listen has to be told again and again, as any packet may get lost. */
+static int is_hearing_due(const xl_client *client, uint64_t now) {
+    return !client->is_hearing_told || (client->hears && now - client->hearing_told_at >= hearing_every);
+}
+
+static void put_hearing(xl_client *client, packet *out, uint64_t now) {
+    const uint8_t body[2] = {(uint8_t)(client->hears ? hears_flag : 0), client->channel_of_radio};
+    if (put_record(out, voice_record, body, sizeof body)) {
+        client->is_hearing_told = 1;
+        client->hearing_told_at = now;
+    }
+}
+
+static int has_states(const xl_client *client) {
+    int count = client->has_news;
+    for (int i = 0; i < XL_OWN_VEHICLES; i++) {
+        count += client->own[i].id != XL_NO_VEHICLE && client->own[i].has_news && client->own[i].is_told;
+    }
+    return count > 0;
+}
+
 void xl_client_update(xl_client *client, uint64_t now) {
     packet out;
+    client->updated_at = now;
     if (client->status == XL_OFFLINE) {
         return;
     }
@@ -1390,11 +1540,16 @@ void xl_client_update(xl_client *client, uint64_t now) {
         return;
     }
     pump_client(client, now);
-    const int is_state_due = now - client->stated_at >= state_every;
-    if (!is_state_due && (!has_common(&client->channel, now) || now - client->channel.sent_at < send_every)) {
+    const int is_state_due = now - client->stated_at >= state_every && has_states(client);
+    const int tells_hearing = is_hearing_due(client, now);
+    if (!is_state_due && !tells_hearing &&
+        (!has_common(&client->channel, now) || now - client->channel.sent_at < send_every)) {
         return;
     }
     start_packet(&out);
+    if (tells_hearing) {
+        put_hearing(client, &out, now);
+    }
     put_common(&client->channel, &out, now);
     if (is_state_due) {
         /* A little room for them is always left by the longest piece of the stream being sent first and alone. */
@@ -1528,7 +1683,52 @@ int xl_client_set_world(xl_client *client, const xl_world *world) {
            finish_message(&client->channel.stream, world_message, body, &writer);
 }
 
+int xl_client_command(xl_client *client, xl_command command, uint8_t player, uint32_t number, const char *text) {
+    uint8_t body[4 + XL_TEXT];
+    xl_writer writer = xl_write_to(body, sizeof body);
+    xl_put8(&writer, (uint32_t)command);
+    xl_put8(&writer, player);
+    xl_put16(&writer, number < 0xffff ? number : 0xffff);
+    xl_put_text(&writer, text ? text : "", XL_TEXT);
+    return client->status == XL_JOINED && finish_message(&client->channel.stream, command_message, body, &writer);
+}
+
+void xl_client_listen(xl_client *client, int is_on, uint8_t radio) {
+    const uint8_t hears = is_on != 0;
+    const uint8_t channel = (uint8_t)(hears ? radio : 0);
+    if (client->hears != hears || client->channel_of_radio != channel) {
+        client->hears = hears;
+        client->channel_of_radio = channel;
+        client->is_hearing_told = 0;
+    }
+}
+
+void xl_client_talk(xl_client *client, xl_way way, const void *bytes, size_t size) {
+    uint8_t body[5 + XL_VOICE];
+    xl_writer writer = xl_write_to(body, sizeof body);
+    packet out;
+    if (client->status != XL_JOINED || size == 0 || size > XL_VOICE) {
+        return;
+    }
+    xl_put8(&writer, client->hears ? hears_flag : 0);
+    xl_put8(&writer, client->channel_of_radio);
+    xl_put8(&writer, (uint32_t)way);
+    xl_put16(&writer, client->voice_count++);
+    xl_put(&writer, bytes, size);
+    start_packet(&out);
+    put_record(&out, voice_record, body, (size_t)(writer.at - body));
+    send_packet(&client->channel, &out, &client->server, client->send, client->context, client->updated_at);
+}
+
 /* --- The one who hosts --- */
+
+static int has_own_time(const xl_server *server) {
+    return server->rules[XL_RULE_TIME] != 0;
+}
+
+static void set_clock(xl_server *server) {
+    server->clock = (double)server->rules[XL_RULE_CLOCK] * 60.0;
+}
 
 void xl_server_start(xl_server *server, const char *name, const char *password, int most_players, int is_pvp,
                      const uint8_t random[64], xl_send send, void *context) {
@@ -1547,6 +1747,10 @@ void xl_server_start(xl_server *server, const char *name, const char *password, 
     server->is_pvp = is_pvp != 0;
     server->leader = XL_NOBODY;
     server->settings_version = 1;
+    for (int i = 0; i < XL_RULES; i++) {
+        server->rules[i] = xl_rule_about(i)->normal;
+    }
+    set_clock(server);
     server->send = send;
     server->context = context;
     memcpy(server->secret, random, XL_KEY);
@@ -1577,7 +1781,7 @@ static void log_event(const xl_server *server, xl_event_kind kind, uint8_t playe
 
 static void choose_leader(xl_server *server) {
     server->leader = XL_NOBODY;
-    for (int i = 0; i < XL_MOST_PLAYERS; i++) {
+    for (int i = 0; i < XL_MOST_PLAYERS && !has_own_time(server); i++) {
         if (server->members[i].is_here && !server->members[i].cannot_lead &&
             (server->leader == XL_NOBODY || server->members[i].number < server->members[server->leader].number)) {
             server->leader = (uint8_t)i;
@@ -1770,7 +1974,10 @@ static void let_in(xl_server *server, const xl_address *from, uint8_t *bytes, si
     xl_reader body = xl_read_from(bytes + open, inner);
     xl_get_text(&body, member->name, sizeof member->name);
     xl_get_text(&body, member->menu, sizeof member->menu);
-    member->cannot_lead = xl_get8(&body) & cannot_lead_flag;
+    const uint8_t flags = xl_get8(&body);
+    member->cannot_lead = flags & cannot_lead_flag;
+    member->knows_orders = (flags & knows_orders_flag) != 0;
+    member->voices_left = most_voices;
     if (member->name[0] == '\0') {
         copy_text(member->name, "Player", sizeof member->name);
     }
@@ -1783,6 +1990,7 @@ static void let_in(xl_server *server, const xl_address *from, uint8_t *bytes, si
 typedef struct sender {
     xl_server *server;
     int place;
+    uint64_t now;
 } sender;
 
 /* One that does not get through to everybody is not worth stopping for. */
@@ -1885,8 +2093,8 @@ static int share_vehicle(xl_server *server, int place, xl_reader *body) {
         }
     }
     const int is_new = !vehicle || vehicle->id == XL_NO_VEHICLE;
-    const int is_allowed = is_new ? owned < XL_OWN_VEHICLES && spend(&server->members[place], 5)
-                                  : spend_ahead(&server->members[place], 5);
+    const int is_allowed =
+        is_new ? owned < XL_OWN_VEHICLES && spend(&server->members[place], 5) : spend_ahead(&server->members[place], 5);
     if (is_allowed && !vehicle) {
         vehicle = clear_parked(server);
     }
@@ -1907,6 +2115,340 @@ static int share_vehicle(xl_server *server, int place, xl_reader *body) {
     }
     vehicle->build_version++;
     return 1;
+}
+
+/* --- Who hears and reads what --- */
+
+static int is_listed(const xl_server *server, int place) {
+    return place >= 0 && place < XL_MOST_PLAYERS && server->members[place].is_here && server->members[place].is_welcome;
+}
+
+/* `reach` is that of a rule: in metres, or XL_EVERYBODY. */
+static int is_within(const xl_server *server, int a, int b, uint16_t reach) {
+    const xl_member *const one = &server->members[a];
+    const xl_member *const other = &server->members[b];
+    const float most = (float)reach;
+    if (reach >= XL_EVERYBODY || a == b) {
+        return 1;
+    }
+    return reach != 0 && one->has_state && other->has_state &&
+           distance_squared(&one->state.position, &other->state.position) <= most * most;
+}
+
+static void tell_line(xl_server *server, int place, int player, const char *text) {
+    uint8_t body[1 + XL_TEXT];
+    xl_writer writer = xl_write_to(body, sizeof body);
+    xl_put8(&writer, player < 0 ? XL_NOBODY : (uint32_t)player);
+    xl_put_text(&writer, text, XL_TEXT);
+    finish_message(&server->members[place].channel.stream, chat_message, body, &writer);
+}
+
+static void tell_near(xl_server *server, int from, int player, const char *text, uint16_t reach) {
+    for (int i = 0; i < XL_MOST_PLAYERS; i++) {
+        if (is_listed(server, i) && is_within(server, from, i, reach)) {
+            tell_line(server, i, player, text);
+        }
+    }
+}
+
+/* Puts texts one after the other, and cuts off what does not fit. */
+static void join_texts(char *out, size_t room, const char *a, const char *b, const char *c, const char *d) {
+    const char *const parts[] = {a, b, c, d};
+    size_t used = 0;
+    for (int i = 0; i < 4; i++) {
+        for (const char *at = parts[i]; *at && used + 1 < room; at++) {
+            out[used++] = *at;
+        }
+    }
+    out[used] = '\0';
+}
+
+/* Returns what comes after the command, or 0 when the text is another one. */
+static const char *after_word(const char *text, const char *word) {
+    const size_t length = strlen(word);
+    if (strncmp(text, word, length) != 0 || (text[length] != ' ' && text[length] != '\0')) {
+        return NULL;
+    }
+    for (text += length; *text == ' '; text++) {
+    }
+    return text;
+}
+
+static void take_chat(xl_server *server, int from, const char *text) {
+    const xl_member *const member = &server->members[from];
+    const uint16_t reach = server->rules[XL_RULE_CHAT];
+    const char *const does = after_word(text, "/me");
+    const char *const happens = after_word(text, "/do");
+    const char *const aside = after_word(text, "/ooc"); /* as themselves, not as who they play */
+    char line[XL_TEXT];
+    if (member->is_silent || (reach == 0 && member->level == XL_GUEST)) {
+        tell_line(server, from, -1, member->is_silent ? "An admin has silenced you." : "Messages are off here.");
+        return;
+    }
+    if (does && *does) {
+        join_texts(line, sizeof line, "* ", member->name, " ", does);
+        tell_near(server, from, -1, line, reach);
+    } else if (happens && *happens) {
+        join_texts(line, sizeof line, "* ", happens, " - ", member->name);
+        tell_near(server, from, -1, line, reach);
+    } else if (aside && *aside) {
+        join_texts(line, sizeof line, "(( ", aside, " ))", "");
+        tell_near(server, from, from, line, XL_EVERYBODY);
+    } else if (text[0] == '/') {
+        tell_line(server, from, -1, "/me waves, /do It starts to rain, /ooc for everybody");
+        return;
+    } else {
+        join_texts(line, sizeof line, text, "", "", "");
+        tell_near(server, from, from, line, reach == 0 ? XL_EVERYBODY : reach);
+    }
+    log_event(server, XL_EVENT_CHAT, (uint8_t)from, text, 0);
+}
+
+/* Whether this listener has room for one more voice. The nearest ones win when there are too many. */
+static int let_talk(const xl_server *server, xl_member *listener, int talker, uint64_t now) {
+    int chosen = -1;
+    float farthest = distance_squared(&listener->state.position, &server->members[talker].state.position);
+    for (int i = 0; i < XL_TALKERS; i++) {
+        const int is_over = now - listener->talkers[i].at > talking_lasts || listener->talkers[i].at == 0;
+        if (!is_over && listener->talkers[i].player == talker) {
+            listener->talkers[i].at = now;
+            return 1;
+        }
+        chosen = is_over && chosen < 0 ? i : chosen;
+    }
+    for (int i = 0; chosen < 0 && i < XL_TALKERS; i++) {
+        const float away =
+            distance_squared(&listener->state.position, &server->members[listener->talkers[i].player].state.position);
+        if (away > farthest * 1.2F) { /* otherwise two at the same distance would take turns */
+            farthest = away;
+            chosen = i;
+        }
+    }
+    if (chosen < 0) {
+        return 0;
+    }
+    listener->talkers[chosen].player = (uint8_t)talker;
+    listener->talkers[chosen].at = now;
+    return 1;
+}
+
+static void take_voice(xl_server *server, int place, xl_reader *body, uint64_t now) {
+    xl_member *const member = &server->members[place];
+    const uint8_t flags = xl_get8(body);
+    const uint8_t radio = xl_get8(body);
+    uint8_t out[4 + XL_VOICE];
+    xl_writer writer = xl_write_to(out, sizeof out);
+    if (body->is_bad) {
+        return;
+    }
+    member->hears = (flags & hears_flag) != 0;
+    member->radio = radio;
+    member->hears_at = now;
+    if (xl_rest(body) == 0) {
+        return;
+    }
+    const uint8_t way = xl_get8(body);
+    const uint16_t number = xl_get16(body);
+    const int is_radio = way == XL_RADIO;
+    if (body->is_bad || xl_rest(body) == 0 || xl_rest(body) > XL_VOICE || member->voices_left <= 0 ||
+        member->is_silent || (is_radio && (radio == 0 || server->rules[XL_RULE_RADIO] == 0)) ||
+        server->rules[XL_RULE_VOICE] == 0) {
+        return;
+    }
+    member->voices_left--;
+    xl_put8(&writer, (uint32_t)place);
+    xl_put8(&writer, XL_NEAR);
+    xl_put16(&writer, number);
+    xl_put(&writer, body->at, xl_rest(body));
+    for (int i = 0; i < XL_MOST_PLAYERS; i++) {
+        xl_member *const listener = &server->members[i];
+        const int gets_radio = is_radio && listener->radio == radio; /* those next to you hear you without one */
+        packet sent;
+        if (i == place || !is_listed(server, i) || !listener->hears || now - listener->hears_at > hearing_lasts ||
+            listener->told_turn[place] != member->turn ||
+            (!gets_radio && !is_within(server, place, i, server->rules[XL_RULE_VOICE])) ||
+            !let_talk(server, listener, place, now)) {
+            continue;
+        }
+        out[1] = gets_radio ? XL_RADIO : XL_NEAR;
+        start_packet(&sent);
+        put_record(&sent, voice_record, out, (size_t)(writer.at - out));
+        send_packet(&listener->channel, &sent, &listener->address, server->send, server->context, now);
+    }
+}
+
+/* --- Admins --- */
+
+static int is_banned(const xl_server *server, const uint8_t ip[4]) {
+    for (int i = 0; i < server->ban_count; i++) {
+        if (memcmp(server->bans[i], ip, 4) == 0) {
+            return 1;
+        }
+    }
+    return 0;
+}
+
+void xl_server_ban_address(xl_server *server, const uint8_t ip[4]) {
+    if (ip[0] == 0 || is_banned(server, ip)) { /* no network has an address with a 0 there, only practice players */
+        return;
+    }
+    if (server->ban_count == XL_BANS) { /* the oldest one makes room */
+        memmove(server->bans[0], server->bans[1], sizeof server->bans - sizeof server->bans[0]);
+        server->ban_count--;
+    }
+    memcpy(server->bans[server->ban_count++], ip, 4);
+}
+
+static void send_order(xl_server *server, int place, int by, int order, uint32_t number, const xl_vector *where,
+                       const char *text) {
+    static const xl_vector nowhere = {0.0F, 0.0F, 0.0F};
+    uint8_t body[16 + XL_TEXT];
+    xl_writer writer = xl_write_to(body, sizeof body);
+    if (!server->members[place].knows_orders) {
+        if (order == XL_ORDER_ANNOUNCE) {
+            tell_line(server, place, -1, text);
+        }
+        return;
+    }
+    xl_put8(&writer, (uint32_t)order);
+    xl_put8(&writer, by < 0 ? XL_NOBODY : (uint32_t)by);
+    xl_put16(&writer, number);
+    put_vector(&writer, where ? where : &nowhere);
+    xl_put_text(&writer, text, XL_TEXT);
+    finish_message(&server->members[place].channel.stream, order_message, body, &writer);
+}
+
+static void log_in(xl_server *server, int from, const char *password, uint64_t now) {
+    xl_member *const member = &server->members[from];
+    uint8_t hash[XL_HASH];
+    if (member->level != XL_GUEST) {
+        return;
+    }
+    if (!server->has_admin_password) {
+        tell_line(server, from, -1, "This game has no password for admins.");
+        return;
+    }
+    hash_password(password, hash);
+    if (!is_guessing(server, &member->address, now) && xl_same(hash, server->admin_hash, XL_HASH)) {
+        member->level = XL_ADMIN;
+        tell_line(server, from, -1, "You are an admin now.");
+        log_event(server, XL_EVENT_COMMAND, (uint8_t)from, "", XL_COMMAND_LOGIN);
+    } else {
+        remember_guess(server, &member->address, now);
+        tell_line(server, from, -1, "The password for admins is wrong.");
+    }
+}
+
+static void log_command(xl_server *server, int from, int command, uint32_t number, const char *text) {
+    xl_event event;
+    if (!server->on_event) {
+        return;
+    }
+    memset(&event, 0, sizeof event);
+    event.kind = XL_EVENT_COMMAND;
+    event.player = from < 0 ? XL_NOBODY : (uint8_t)from;
+    event.number = (uint32_t)command;
+    event.other = number;
+    copy_text(event.text, text, sizeof event.text);
+    server->on_event(server->context, &event);
+}
+
+/* `from` is -1 for the host itself. Nobody can do anything to somebody of the same level, or of a higher one. */
+static void take_command(xl_server *server, int from, int command, uint8_t player, uint32_t number, const char *text,
+                         uint64_t now) {
+    const int level = from < 0 ? XL_OWNER + 1 : server->members[from].level;
+    const int is_one = is_listed(server, player);
+    const int is_below = is_one && (server->members[player].level < level) && player != from;
+    xl_member *const target = is_one ? &server->members[player] : NULL;
+    if (command == XL_COMMAND_LOGIN) {
+        if (from >= 0) {
+            log_in(server, from, text, now);
+        }
+        return;
+    }
+    if (level < XL_ADMIN) {
+        return;
+    }
+    switch (command) {
+    case XL_COMMAND_RULE:
+        if (player >= XL_RULES) {
+            return;
+        }
+        xl_server_set_rule(server, player, number);
+        log_command(server, from, command, server->rules[player], xl_rule_about(player)->key);
+        return;
+    case XL_COMMAND_PVP:
+        xl_server_set_pvp(server, number != 0);
+        log_command(server, from, command, number != 0, "");
+        return;
+    case XL_COMMAND_KICK:
+    case XL_COMMAND_BAN:
+        if (!is_below) {
+            return;
+        }
+        log_command(server, from, command, 0, target->name);
+        if (command == XL_COMMAND_BAN) {
+            xl_server_ban_address(server, target->address.ip);
+        }
+        xl_server_kick(server, player);
+        return;
+    case XL_COMMAND_SILENCE:
+        if (!is_below) {
+            return;
+        }
+        target->is_silent = number != 0;
+        tell_line(server, player, -1, number != 0 ? "An admin has silenced you." : "You can talk and write again.");
+        log_command(server, from, command, number != 0, target->name);
+        return;
+    case XL_COMMAND_ADMIN:
+        if (!is_below || level < XL_OWNER) {
+            return;
+        }
+        target->level = number != 0 ? XL_ADMIN : XL_GUEST;
+        tell_line(server, player, -1, number != 0 ? "You are an admin now." : "You are no admin any more.");
+        log_command(server, from, command, number != 0, target->name);
+        return;
+    case XL_COMMAND_FORGIVE:
+        server->ban_count = 0;
+        log_command(server, from, command, 0, "");
+        return;
+    case XL_COMMAND_ANNOUNCE:
+        if (text[0] == '\0') {
+            return;
+        }
+        for (int i = 0; i < XL_MOST_PLAYERS; i++) {
+            if (is_listed(server, i)) {
+                send_order(server, i, from, XL_ORDER_ANNOUNCE, 0, NULL, text);
+            }
+        }
+        log_command(server, from, command, 0, text);
+        return;
+    case XL_COMMAND_BRING:
+    case XL_COMMAND_FREEZE:
+    case XL_COMMAND_HEAL: {
+        const int order = command == XL_COMMAND_BRING    ? XL_ORDER_GO
+                          : command == XL_COMMAND_FREEZE ? XL_ORDER_FREEZE
+                                                         : XL_ORDER_HEAL;
+        const xl_vector *const where = from >= 0 ? &server->members[from].state.position : NULL;
+        if (player != XL_NOBODY && !is_one) {
+            return;
+        }
+        if (command == XL_COMMAND_BRING && (from < 0 || !server->members[from].has_state)) {
+            return;
+        }
+        for (int i = 0; i < XL_MOST_PLAYERS; i++) {
+            const int may = command == XL_COMMAND_HEAL ||
+                            (i != from && (command != XL_COMMAND_FREEZE || server->members[i].level < level));
+            if (is_listed(server, i) && may && (player == XL_NOBODY || player == i)) {
+                send_order(server, i, from, order, number != 0, where, "");
+            }
+        }
+        log_command(server, from, command, number != 0, player == XL_NOBODY ? "everybody" : target->name);
+        return;
+    }
+    default:
+        return;
+    }
 }
 
 static int take_server_message(void *context, int type, xl_reader *in) {
@@ -1939,16 +2481,21 @@ static int take_server_message(void *context, int type, xl_reader *in) {
         char text[XL_TEXT];
         xl_get8(in);
         xl_get_text(in, text, sizeof text);
-        if (in->is_bad) {
-            return 0;
+        if (!in->is_bad && text[0] != '\0' && spend(member, 10)) {
+            take_chat(server, from->place, text);
         }
-        if (text[0] != '\0' && spend(member, 10)) {
-            xl_put8(&writer, (uint32_t)from->place);
-            xl_put_text(&writer, text, sizeof text);
-            tell_all(server, -1, chat_message, out, &writer);
-            log_event(server, XL_EVENT_CHAT, (uint8_t)from->place, text, 0);
+        return !in->is_bad;
+    }
+    case command_message: {
+        char text[XL_TEXT];
+        const uint8_t command = xl_get8(in);
+        const uint8_t player = xl_get8(in);
+        const uint16_t number = xl_get16(in);
+        xl_get_text(in, text, sizeof text);
+        if (!in->is_bad && (member->level != XL_GUEST || spend(member, 10))) {
+            take_command(server, from->place, command, player, number, text, from->now);
         }
-        return 1;
+        return !in->is_bad;
     }
     case hit_message: {
         const uint8_t target = xl_get8(in);
@@ -1957,10 +2504,12 @@ static int take_server_message(void *context, int type, xl_reader *in) {
         if (in->is_bad) {
             return 0;
         }
-        if (server->is_pvp && target < XL_MOST_PLAYERS && target != from->place && server->members[target].is_here &&
-            server->members[target].is_welcome && spend(member, 1)) {
+        const uint32_t harm = ((uint32_t)percent * server->rules[XL_RULE_DAMAGE]) / 100;
+        if (server->is_pvp && server->rules[XL_RULE_DEATH] == 0 && harm > 0 && target < XL_MOST_PLAYERS &&
+            target != from->place && server->members[target].is_here && server->members[target].is_welcome &&
+            spend(member, 1)) {
             xl_put8(&writer, (uint32_t)from->place);
-            xl_put8(&writer, percent);
+            xl_put8(&writer, harm < 255 ? harm : 255);
             xl_put32(&writer, weapon);
             finish_message(&server->members[target].channel.stream, hit_message, out, &writer);
         }
@@ -2010,7 +2559,7 @@ static int take_server_message(void *context, int type, xl_reader *in) {
     }
 }
 
-static void take_server_record(xl_server *server, int place, int type, xl_reader *body) {
+static void take_server_record(xl_server *server, int place, int type, xl_reader *body, uint64_t now) {
     xl_member *const member = &server->members[place];
     if (type == player_record) {
         xl_player_state state;
@@ -2042,6 +2591,8 @@ static void take_server_record(xl_server *server, int place, int type, xl_reader
             vehicle->has_state = 1;
             vehicle->state_number++;
         }
+    } else if (type == voice_record) {
+        take_voice(server, place, body, now);
     } else if (type == bye_record) {
         remove_member(server, place, XL_LEFT);
     }
@@ -2051,7 +2602,7 @@ void xl_server_receive(xl_server *server, const xl_address *from, uint8_t *bytes
     xl_reader reader = xl_read_from(bytes, size);
     xl_reader body;
     int type = 0;
-    if (!server->is_running || size < header_size || size > XL_PACKET) {
+    if (!server->is_running || size < header_size || size > XL_PACKET || is_banned(server, from->ip)) {
         return;
     }
     if (bytes[0] == data_packet) {
@@ -2060,6 +2611,7 @@ void xl_server_receive(xl_server *server, const xl_address *from, uint8_t *bytes
             sender context;
             context.server = server;
             context.place = i;
+            context.now = now;
             if (!member->is_here || !is_same_address(&member->address, from)) {
                 continue;
             }
@@ -2072,7 +2624,7 @@ void xl_server_receive(xl_server *server, const xl_address *from, uint8_t *bytes
                 if (common < 0) {
                     remove_member(server, i, XL_KICKED);
                 } else if (common == 0) {
-                    take_server_record(server, i, type, &body);
+                    take_server_record(server, i, type, &body, now);
                 }
             }
             return;
@@ -2117,6 +2669,10 @@ static void pump_member(xl_server *server, int place) {
         writer = xl_write_to(body, sizeof body);
         xl_put8(&writer, server->is_pvp);
         xl_put8(&writer, server->most_players);
+        for (int i = 0; i < XL_RULES; i++) {
+            xl_put8(&writer, (uint32_t)i);
+            xl_put16(&writer, server->rules[i]);
+        }
         if (!finish_message(stream, settings_message, body, &writer)) {
             return;
         }
@@ -2145,6 +2701,16 @@ static void pump_member(xl_server *server, int place) {
             member->told_turn[i] = turn;
             member->told_look[i] = 0;
             member->told_state[i] = 0;
+            member->told_level[i] = XL_GUEST;
+        }
+        if (other->is_here && (turn != 0 || i == place) && member->told_level[i] != other->level) {
+            writer = xl_write_to(body, sizeof body);
+            xl_put8(&writer, (uint32_t)i);
+            xl_put8(&writer, other->level);
+            if (!finish_message(stream, level_message, body, &writer)) {
+                return;
+            }
+            member->told_level[i] = other->level;
         }
         if (turn != 0 && member->told_look[i] != other->look_version) {
             writer = xl_write_to(body, sizeof body);
@@ -2214,13 +2780,17 @@ static void pump_member(xl_server *server, int place) {
     }
 }
 
-/* Somebody far away is not worth 20 packets a second. */
-static uint64_t pause_for(const xl_member *member, const xl_vector *place) {
+/* Somebody far away is not worth 30 packets a second, and nobody is when there are many. */
+static uint64_t pause_for(const xl_server *server, const xl_member *member, const xl_vector *place) {
+    const uint64_t shortest = server->is_crowded ? 45 : 0;
     if (!member->has_state) {
         return 200;
     }
     const float square = distance_squared(&member->state.position, place);
-    return square < 350.0F * 350.0F ? 0 : square < 900.0F * 900.0F ? 100 : square < 2500.0F * 2500.0F ? 250 : 500;
+    return square < 350.0F * 350.0F     ? shortest
+           : square < 900.0F * 900.0F   ? 100
+           : square < 2500.0F * 2500.0F ? 250
+                                        : 500;
 }
 
 static void add_record(xl_server *server, xl_member *member, packet *out, int type, const uint8_t *body,
@@ -2244,7 +2814,7 @@ static void update_member(xl_server *server, int place, uint64_t now) {
         const xl_member *const other = &server->members[i];
         if (i == place || !other->is_here || !other->has_state || member->told_turn[i] != other->turn ||
             member->told_state[i] == other->state_number ||
-            now - member->told_state_at[i] < pause_for(member, &other->state.position)) {
+            now - member->told_state_at[i] < pause_for(server, member, &other->state.position)) {
             continue;
         }
         xl_writer writer = xl_write_to(body, sizeof body);
@@ -2259,7 +2829,7 @@ static void update_member(xl_server *server, int place, uint64_t now) {
         const xl_shared_vehicle *const vehicle = &server->vehicles[i];
         if (vehicle->id == XL_NO_VEHICLE || !vehicle->has_state || vehicle->owner == place ||
             member->told_vehicle[i] != vehicle->id || member->told_move[i] == vehicle->state_number ||
-            now - member->told_move_at[i] < pause_for(member, &vehicle->state.position)) {
+            now - member->told_move_at[i] < pause_for(server, member, &vehicle->state.position)) {
             continue;
         }
         xl_writer writer = xl_write_to(body, sizeof body);
@@ -2287,11 +2857,45 @@ static void update_member(xl_server *server, int place, uint64_t now) {
     }
 }
 
-void xl_server_update(xl_server *server, uint64_t now) {
-    if (!server->is_running || now - server->updated_at < send_every) {
+/* The sky of a host that has the time itself: mostly fine, and it rains now and then. */
+static uint32_t weather_now(const xl_server *server) {
+    static const uint8_t turns[] = {1, 2, 3, 2, 1, 4, 9, 10, 4, 3, 1, 2, 6, 3, 1, 12, 10, 8, 3, 2};
+    const uint16_t wanted = server->rules[XL_RULE_WEATHER];
+    return xl_weather(wanted != 0 ? wanted : turns[server->weather_turn % sizeof turns]);
+}
+
+static void run_world(xl_server *server, uint64_t now) {
+    enum { weather_every = 12 * 60 * 1000 };
+    const double day = 86400.0;
+    const uint64_t passed = server->updated_at == 0 || now - server->updated_at > 60000 ? 0 : now - server->updated_at;
+    if (!has_own_time(server)) {
         return;
     }
+    if (server->rules[XL_RULE_TIME] == 1) {
+        server->clock += (double)passed * day / ((double)server->rules[XL_RULE_DAY] * 60000.0);
+        server->clock = server->clock >= day ? server->clock - day : server->clock;
+    }
+    if (server->weather_at == 0 || now - server->weather_at >= weather_every) {
+        server->weather_turn += server->weather_at == 0 ? 0 : 1;
+        server->weather_at = now;
+    }
+    const uint32_t weather = weather_now(server);
+    if (server->world_at == 0 || now - server->world_at >= world_every || weather != server->world.weather) {
+        server->world_at = now;
+        server->world.time = (uint32_t)server->clock;
+        server->world.weather = weather;
+        server->has_world = 1;
+        server->world_version = (uint8_t)(server->world_version == 255 ? 1 : server->world_version + 1);
+    }
+}
+
+void xl_server_update(xl_server *server, uint64_t now) {
+    if (!server->is_running || now - server->updated_at < (server->is_crowded ? send_every : forward_every)) {
+        return;
+    }
+    run_world(server, now);
     server->updated_at = now;
+    server->is_crowded = xl_server_players(server) >= crowd;
     for (int i = 0; i < XL_MOST_PLAYERS; i++) {
         xl_member *const member = &server->members[i];
         if (!member->is_here) {
@@ -2305,6 +2909,7 @@ void xl_server_update(xl_server *server, uint64_t now) {
             member->packets_left = most_packets;
             member->messages_left += most_messages;
             member->messages_left = member->messages_left < most_messages ? member->messages_left : most_messages;
+            member->voices_left = most_voices;
             member->budget_at = now;
         }
         update_member(server, i, now);
@@ -2322,9 +2927,52 @@ void xl_server_stop(xl_server *server) {
     server->is_running = 0;
 }
 
+static void settings_changed(xl_server *server) {
+    server->settings_version = (uint8_t)(server->settings_version == 255 ? 1 : server->settings_version + 1);
+}
+
 void xl_server_set_pvp(xl_server *server, int is_on) {
     server->is_pvp = is_on != 0;
-    server->settings_version = (uint8_t)(server->settings_version == 255 ? 1 : server->settings_version + 1);
+    settings_changed(server);
+}
+
+void xl_server_set_rule(xl_server *server, int rule, uint32_t value) {
+    const xl_rule_info *const about = xl_rule_about(rule);
+    if (rule < 0 || rule >= XL_RULES) {
+        return;
+    }
+    const uint32_t within = value < about->least ? about->least : value > about->most ? about->most : value;
+    const int is_same = server->rules[rule] == within;
+    server->rules[rule] = (uint16_t)within;
+    if (rule == XL_RULE_CLOCK) { /* also the same again, as the time has gone on since */
+        set_clock(server);
+        server->world_at = 0;
+    }
+    if (is_same) {
+        return;
+    }
+    settings_changed(server);
+    if (rule == XL_RULE_TIME) {
+        server->world_at = 0;
+        choose_leader(server);
+    }
+}
+
+void xl_server_set_admin_password(xl_server *server, const char *password) {
+    char plain[XL_PASSWORD];
+    copy_text(plain, password, sizeof plain);
+    server->has_admin_password = plain[0] != '\0';
+    hash_password(plain, server->admin_hash);
+}
+
+void xl_server_set_level(xl_server *server, uint8_t player, xl_level level) {
+    if (player < XL_MOST_PLAYERS && server->members[player].is_here) {
+        server->members[player].level = (uint8_t)level;
+    }
+}
+
+void xl_server_command(xl_server *server, xl_command command, uint8_t player, uint32_t number, const char *text) {
+    take_command(server, -1, (int)command, player, number, text ? text : "", server->updated_at);
 }
 
 void xl_server_kick(xl_server *server, uint8_t player) {

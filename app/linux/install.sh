@@ -16,7 +16,7 @@ SERVICE=/etc/systemd/system/link-server.service
 if [ "$1" = remove ]; then
     systemctl disable --now link-server 2> /dev/null || true
     rm -f "$SERVICE" /usr/local/bin/link-server
-    rm -rf /etc/link-server
+    rm -rf /etc/link-server /var/lib/link-server
     systemctl daemon-reload
     echo "The LINK server is removed."
     exit 0
@@ -35,6 +35,13 @@ install -m 755 "$PROGRAM" /usr/local/bin/link-server
 id link-server > /dev/null 2>&1 || useradd --system --no-create-home --shell /usr/sbin/nologin link-server
 install -d -m 750 -g link-server /etc/link-server
 install -m 640 -g link-server settings /etc/link-server/settings
+# The rules in the new settings count from now on. Bans stay.
+STATE=/var/lib/link-server/state
+if [ -f "$STATE" ]; then
+    grep '^ban=' "$STATE" > /etc/link-server/bans || true
+    cat /etc/link-server/bans > "$STATE"
+    rm -f /etc/link-server/bans
+fi
 cat > "$SERVICE" << 'END'
 [Unit]
 Description=LINK server
@@ -42,7 +49,9 @@ After=network-online.target
 Wants=network-online.target
 
 [Service]
-ExecStart=/usr/local/bin/link-server --settings /etc/link-server/settings
+ExecStart=/usr/local/bin/link-server --settings /etc/link-server/settings --state /var/lib/link-server/state
+StateDirectory=link-server
+StateDirectoryMode=0750
 User=link-server
 Restart=always
 RestartSec=3

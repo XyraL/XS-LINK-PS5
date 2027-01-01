@@ -18,6 +18,7 @@ namespace XyraL.LinkApp
         readonly MainForm _form; readonly Dictionary<string, Func<JObject, Task<object>>> _do; Host _host; JObject _set; string _file; bool _mayClose; readonly CancellationTokenSource _end = new CancellationTokenSource();
         static string SetFile => Path.Combine(Program.Home, "settings.json");
         static int N(JToken t, int least, int most) => Math.Max(least, Math.Min(most, (int?)t ?? least));
+        static Dictionary<string, int> Rules(JToken t) => (t as JObject)?.Properties().Where(p => p.Value.Type == JTokenType.Integer).ToDictionary(p => p.Name, p => N(p.Value, 0, 10000)) ?? new Dictionary<string, int>();
         Host Server => _host ?? (_host = new Host(Emit));
 
         public Bridge(MainForm form)
@@ -36,16 +37,20 @@ namespace XyraL.LinkApp
                 ["url"] = a => { MainForm.Open((string)a["url"]); return R(true); },
                 ["copy"] = a => { if (Program.TestHome != null) { File.WriteAllText(Path.Combine(Program.Home, "copied.txt"), (string)a["text"]); return R(true); } try { Clipboard.SetText((string)a["text"]); } catch (System.Runtime.InteropServices.ExternalException) { throw new UserError("Another program holds the clipboard. Try again."); } return R(true); },
                 // the server
-                ["start"] = a => { Server.Start((string)a["name"], (string)a["password"], N(a["players"], 1, 32), N(a["practice"], 0, 16), (bool?)a["pvp"] ?? true); if ((bool?)a["open"] == true) Server.Open(); return R(Server.Now()); },
+                ["start"] = a => { Server.Set(Rules(a["rules"])); Server.Admins((string)a["admin"]); Server.Start((string)a["name"], (string)a["password"], N(a["players"], 1, 32), N(a["practice"], 0, 16), (bool?)a["pvp"] ?? true); if ((bool?)a["open"] == true) Server.Open(); return R(Server.Now()); },
                 ["open"] = a => { Server.Open(); return R(Server.Now()); },
                 ["password"] = a => R(Server.MakePassword()),
                 ["code"] = a => { string ip; try { ip = Vps.CheckIp((string)a["address"]).ToString(); } catch (UserError) { return R(null); } return R(Server.Code(ip, (string)a["password"])); },
+                ["tunnel"] = async a => { var to = await Tunnel.Find((string)a["address"]); var there = await Ps5.Ask(to.Address, to.Port, _end.Token); return new { address = to.ToString(), code = Server.Code(to.ToString(), (string)a["password"]), works = there != null }; },
                 ["stop"] = a => { Server.Stop(); return R(Server.Now()); },
                 ["say"] = a => { Server.Say((string)a["text"]); return R(true); },
                 ["kick"] = a => { Server.Kick((int)a["n"]); return R(true); },
                 ["ban"] = a => { Server.Ban((int)a["n"]); return R(true); },
                 ["forgive"] = a => { Server.Forgive(); return R(true); },
                 ["pvp"] = a => { Server.Pvp((bool)a["on"]); return R(true); },
+                ["rules"] = a => { Server.Set(Rules(a["rules"])); return R(true); },
+                ["admins"] = a => { Server.Admins((string)a["password"]); return R(true); },
+                ["command"] = a => { Server.Command((string)a["what"], (int?)a["n"] ?? -1, (bool?)a["on"] ?? false, (string)a["text"]); return R(true); },
                 ["practice"] = a => { Server.Practice(N(a["n"], 0, 16)); return R(true); },
                 ["firewall"] = async a => new { done = await Firewall.Allow(), state = Firewall.State() },
                 // the PS5
@@ -74,7 +79,7 @@ namespace XyraL.LinkApp
                 {
                     var folder = Program.TestHome != null ? Path.Combine(Program.Home, "out") : null;
                     if (folder == null) using (var d = new FolderBrowserDialog { Description = "Where should the folder \"link-server\" go?", ShowNewFolderButton = true }) { if (d.ShowDialog(_form) != DialogResult.OK) return R(null); folder = d.SelectedPath; }
-                    return R(Vps.Save(folder, (string)a["name"], (string)a["password"], N(a["players"], 1, 32), (bool?)a["pvp"] ?? true));
+                    return R(Vps.Save(folder, (string)a["name"], (string)a["password"], N(a["players"], 1, 32), (bool?)a["pvp"] ?? true, (string)a["admin"], Host.Lines(Rules(a["rules"]))));
                 },
                 ["ask"] = async a => await Ps5.Ask(Vps.CheckIp((string)a["address"]), Host.Port, _end.Token),
                 ["folder"] = a => { var f = (string)a["path"]; if (Program.TestHome == null && Directory.Exists(f)) Process.Start(new ProcessStartInfo(f) { UseShellExecute = true, Verb = "open" }); return R(true); },

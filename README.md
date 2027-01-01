@@ -4,7 +4,11 @@
 
 Multiplayer for GTA 6 on jailbroken PS5s, for up to 32 players. At home, or with friends anywhere. With or without a mod menu.
 
-See each other walk, drive and shoot, ride in the same car, chat, and have the same time and weather. It never connects to Rockstar or Sony.
+See each other walk, drive and shoot, ride in the same car, talk and chat, and have the same time and weather. It never connects to Rockstar or Sony.
+
+- **Voice chat:** those who are near hear you, and a radio reaches everybody on your channel
+- **Server settings:** roleplay, world and fun for everybody, like a speed limit, no police, or high jumps
+- **Admins:** bring, hold, heal, silence and ban players, also from the PS5
 
 [Download](https://github.com/XyraL/XS-LINK-PS5/releases) · [Website](https://xyralscripts.dev/xs-link-ps5) · [Discord](https://discord.gg/XRURAw4TM2)
 
@@ -42,11 +46,35 @@ On the PS5, LINK opens with **L1 + R3**.
 
 ![LINK on the PS5](docs/menu.png)
 
+## Voice chat
+
+It is off at first. On the PS5: **LINK**, **Voice chat**, and turn it on. Use a headset or the microphone of the controller.
+
+- **You talk:** when you speak, or while you hold a button.
+- **Radio channel:** everybody on the same one hears you while you hold the button, wherever they are.
+- **Hear yourself** tries your microphone, also without a game.
+
+## Server settings and admins
+
+The host sets them on the PS5 under **LINK**, **Server settings**, or in `LINK.exe`. They count at once.
+
+| | |
+|---|---|
+| Roleplay | How far voices and messages go, radio, names, map, guns, damage |
+| World | Time, weather, length of a day, traffic, police, speed limit |
+| Fun | Jump, run, faster cars, endless ammo, nobody can die, slow motion |
+
+![Server settings in LINK for Windows](docs/server-settings.png)
+
+For admins, set a **Password for admins**. They open **LINK**, **Admin** and log in with it. LINK logs them in by itself the next time.
+
+In the chat, `/me` and `/do` are for what you act, and `/ooc` goes to everybody.
+
 ## Friends anywhere
 
 One of you hosts and gets a friend code. The others type it in, wherever they live.
 
-1. **Host on a PS5:** open LINK and pick **Host for friends anywhere**. **Host on a PC:** turn **Friends from anywhere can join** on in `LINK.exe`, then start the server.
+1. **Host on a PS5:** open LINK and pick **Host for friends anywhere**. **Host on a PC:** pick **Join through my router** in `LINK.exe`, then start the server.
 2. Your router lets them in, and LINK shows a code like `7KQF-M2PX-9TRA-4WNB`.
 3. Your friends open LINK, pick **Join with a friend code** and type it.
 
@@ -56,11 +84,28 @@ One of you hosts and gets a friend code. The others type it in, wherever they li
 - It stays the same until your internet address changes, or until you pick **New friend code**.
 - In the same house as the host, use **Games nearby**. The friend code works as the password there.
 
+### With playit.gg
+
+For when your router doesn't let friends in. Only the PC with the server needs it.
+
+1. Install [playit](https://playit.gg/download) on the PC and make an account.
+2. Add a tunnel there: Custom UDP, to port 38600 of this PC.
+3. In `LINK.exe`, pick **Join through playit.gg**, paste the address of the tunnel, and start the server.
+
+Friends need LINK 1.2 for this code. With LINK 1.1 they add the address under **My servers**.
+
 ### With a VPS
 
-It runs while everybody's PS5 is off, and no router has to let anybody in. Rent a small Linux server and open **Internet server** in `LINK.exe`. It makes the files, shows the two lines to run, and gives you the friend code. The server needs UDP port 38600.
+It runs all day, also while your PC and PS5s are off. 1 core and 512 MB are enough.
 
-On the server itself, `/etc/link-server/settings` has the name and the password. After a change: `systemctl restart link-server`.
+1. Rent a server with Ubuntu or Debian, near your friends.
+2. Open **Internet server** in `LINK.exe`, type its address, and save the files.
+3. Run the two lines that it shows. They ask for the password of your server.
+4. Give the friend code to your friends.
+
+It starts by itself after a restart. Some hosts have a firewall on their website: open UDP port 38600 there.
+
+Set a password for admins before you save the files. Then you can change everything from the game. Changes and bans are kept.
 
 ## Problems
 
@@ -70,8 +115,10 @@ On the server itself, `/etc/link-server/settings` has the name and the password.
 | No games nearby | All must be in the same network. Some routers keep Wi-Fi devices apart ("AP isolation"), turn that off |
 | Nobody can join the server on the PC | Press **Allow LINK** in the program |
 | Nobody can join the VPS | Open UDP port 38600 on the website of your host too |
+| Nothing comes back through the tunnel | Check that playit runs on the PC, and that the tunnel is UDP and goes to port 38600 |
+| Nobody hears you | Look at **Microphone** on the page **Voice chat**. It says when it is missing or muted |
 | Your router does not answer | Turn on UPnP in the settings of your router, or open UDP port 38600 there for the PS5 or PC that hosts |
-| Friends can not reach you | Your internet provider gives you no address of your own. Let another friend host, or use a VPS |
+| Friends can not reach you | Your internet provider gives you no address of your own. Use playit.gg or a VPS, or let another friend host |
 | Players jump around | Use a cable, or turn **Players shown** down |
 
 Anything else: [open an issue](https://github.com/XyraL/XS-LINK-PS5/issues) with your firmware, game version and `/data/xyralink/loader.log`.
@@ -94,7 +141,7 @@ xl_player_now(&client, number, now, &their_player);     /* where another one is:
 - [link/xyralink.h](link/xyralink.h): every function
 - [docs/PROTOCOL.md](docs/PROTOCOL.md): every byte, if you would rather write it yourself
 
-To host from your menu, use the `xl_server_` functions in the same way. For friend codes, add [link/xl_router.h](link/xl_router.h) and [link/xl_code.h](link/xl_code.h).
+To host from your menu, use the `xl_server_` functions in the same way. For friend codes, add [link/xl_router.h](link/xl_router.h) and [link/xl_code.h](link/xl_code.h). For voices, [link/xl_voice.h](link/xl_voice.h). The server settings are in [link/xl_rules.h](link/xl_rules.h).
 
 ## Build
 

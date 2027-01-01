@@ -35,7 +35,7 @@ Steps:
 3. Calculate the keys, and send join every 300 ms until the first encrypted packet comes. A cookie is good for 10 seconds and for one player. After 6 joins without an answer, go back to step 2.
 4. Give up after 6 seconds.
 
-The 64 encrypted bytes of a join: text name (at most 23 letters), text menu (at most 23 letters), u8 flags, then zeros. Flag 1 means that this one has no game of its own and cannot decide time and weather.
+The 64 encrypted bytes of a join: text name (at most 23 letters), text menu (at most 23 letters), u8 flags, then zeros. Flag 1 means that this one has no game of its own and cannot decide time and weather. Flag 2 means that this menu follows the orders of admins (0x52).
 
 Reasons: 1 left, 2 no answer, 3 lost, 4 full, 5 wrong password, 6 other version, 7 removed, 8 closed.
 
@@ -77,6 +77,7 @@ A record is u8 type, u16 size, and the body. Skip types that you do not know.
 | 0x10 player | both | u8 player, u32 time, player state |
 | 0x11 vehicle | both | u16 vehicle, u32 time, vehicle state |
 | 0x12 pings | host | for each player: u8 player, u16 milliseconds |
+| 0x13 voice | both | see [Voices](#voices) |
 | 0x20 stream | both | u32 offset, bytes |
 | 0x21 confirm | both | u32 offset: everything before it has come in |
 
@@ -92,7 +93,7 @@ The last three only count up, and start again after 255. So nothing is missed wh
 
 Flags: 1 dead, 2 aims, 4 shoots, 8 crouches, 0x10 swims, 0x20 falls, 0x40 climbs, 0x80 reloads, 0x100 parachute, 0x200 sprints, 0x400 paused, 0x800 hidden.
 
-Send it 20 times a second.
+Send it about 30 times a second.
 
 ### Vehicle state, 39 bytes
 
@@ -109,7 +110,7 @@ They go one after the other through the stream: u8 type, u16 size, body, at most
 | Type | To the host | From the host |
 |---|---|---|
 | 0x40 welcome | | u8 your number, u8 most players, text name of the game |
-| 0x41 settings | | u8 players can hurt each other, u8 most players |
+| 0x41 settings | | u8 players can hurt each other, u8 most players, then for each rule: u8 rule, u16 value |
 | 0x42 player | | u8 player, text name, text menu |
 | 0x43 gone | | u8 player, u8 reason |
 | 0x44 look | u8 0, u8 0, look | u8 player, u8 version, look |
@@ -122,6 +123,9 @@ They go one after the other through the stream: u8 type, u16 size, body, at most
 | 0x4b custom | u8 player or 255 for all, u32 kind, up to 256 bytes | u8 player, the same |
 | 0x4c world | u32 seconds since midnight, u32 weather | the same |
 | 0x4d leader | | u8 player |
+| 0x50 command | u8 command, u8 player, u16 number, text | |
+| 0x51 level | | u8 player, u8 level: 0 player, 1 admin, 2 owner |
+| 0x52 order | | u8 order, u8 admin (255: the host itself), u16 number, 3 × f32 position, text |
 
 The welcome comes first. Skip types that you do not know.
 
@@ -133,6 +137,71 @@ The welcome comes first. Skip types that you do not know.
 - **custom**: for anything that your menu wants to tell others with the same menu. Ignore kinds that you do not know.
 
 Each player may spend 60 points a second: chat 10, look 5, vehicle 5, animation 4, custom 2, hit 1. A look or a changed vehicle can also be paid in the next two seconds. The host drops the rest, so do not send a changed vehicle more than five times a second.
+
+## Rules
+
+What the host sets for everybody. Your menu does what they say. Ignore rules that you do not know, and values out of range.
+
+| | Rule | Values | Usual |
+|---|---|---|---|
+| 0 | damage between players, in % | 0 to 300 | 100 |
+| 1 | how far voices go, in metres | 0 to 1000 (everybody) | 40 |
+| 2 | radio channels | 0 off, 1 on | 1 |
+| 3 | how far messages go, in metres | 0 to 1000 (everybody) | 1000 |
+| 4 | names above heads | 0 as each player likes, 1 only near, 2 none | 0 |
+| 5 | players on the map | 0 as each player likes, 1 none | 0 |
+| 6 | police | 0 as usual, 1 none | 0 |
+| 7 | guns | 0 allowed, 1 not | 0 |
+| 8 | traffic and people | 0 as each player likes, 1 none, 2 a few, 3 as usual | 0 |
+| 9 | time | 0 from the leader, 1 runs on the host, 2 stands still | 0 |
+| 10 | clock, in minutes since midnight | 0 to 1439 | 720 |
+| 11 | a day, in real minutes | 10 to 1440 | 120 |
+| 12 | weather | 0 changes, 1 to 14 | 0 |
+| 13 | speed limit for cars, in km/h | 0 none, to 500 | 0 |
+| 14 | how high everybody jumps, in metres | 0 as usual, to 20 | 0 |
+| 15 | how many times as fast everybody runs | 1 to 5 | 1 |
+| 16 | cars | 0 as usual, 1 fast, 2 very fast | 0 |
+| 17 | ammo | 0 as usual, 1 endless | 0 |
+| 18 | dying | 0 as usual, 1 nobody can | 0 |
+| 19 | speed of the game, in % | 25 to 100 | 100 |
+
+The host takes care of 0, 1, 2 and 3 itself. While rule 9 is not 0, time and weather come from the host as 0x4c, and nobody else decides them.
+
+## Admins
+
+Somebody becomes an admin with the password for admins (command 1), or when the owner makes them one. The owner is the player on the computer that hosts. Nobody can do anything to somebody of the same level or a higher one.
+
+| | Command | player | number | text |
+|---|---|---|---|---|
+| 1 | log in | | | password |
+| 2 | set a rule | the rule | its value | |
+| 3 | players can hurt each other | | 1 or 0 | |
+| 4 | remove | who | | |
+| 5 | ban | who | | |
+| 6 | silence | who | 1 or 0 | |
+| 7 | bring here | who, or 255 for all | | |
+| 8 | hold still | who, or 255 for all | 1 or 0 | |
+| 9 | heal | who, or 255 for all | | |
+| 10 | announce | | | the text |
+| 11 | make an admin, only for the owner | who | 1 or 0 | |
+| 12 | lift all bans | | | |
+
+Orders, which your menu does to its own player: 1 go to the position, 2 stay where you are (number 1) or move again (number 0), 3 heal, 4 show the text large.
+
+## Voices
+
+They go in voice records and not through the stream, as a late one is of no use.
+
+To the host: u8 flags (1: you want to hear others), u8 your radio channel or 0, and then, when you talk: u8 way (0 near, 1 radio), u16 number, piece. Send the first two bytes every 2 seconds while you listen. After 6 seconds without them you get no voices.
+
+From the host: u8 player, u8 way, u16 number, piece.
+
+- The number goes up by one with each piece, so that you know when one is missing.
+- The host gives a voice to those within the reach of rule 1. With way 1 it also goes to everybody on the same channel.
+- You get at most 6 voices at the same time, the nearest ones.
+- At most 70 pieces a second, and 240 bytes each. Ignore pieces of a kind that you do not know.
+
+A piece is 20 ms of sound, 320 samples with 16,000 a second: u8 kind (1), i16 first value, u8 step (0 to 88), and 160 bytes IMA ADPCM, the low four bits first.
 
 ## Vehicles
 
@@ -156,6 +225,8 @@ The password is 7 letters of the same alphabet, and these bits are its last 34. 
 
 The check sum: FNV-1a (32 bits) over the 4 bytes of the address and then the 38 bits after it as 5 bytes, the lowest first. Then `(x ^ x >> 10 ^ x >> 20) & 1023`.
 
+A game at any other port has 20 letters: the address, the port itself in 16 bits, the password, and a check sum of 18 bits. This one goes over the address and the 50 bits after it as 7 bytes, and then `(x ^ x >> 18) & 262143`. LINK 1.1 and older can not read those.
+
 ## Before you give it to the game
 
 Anything can come through a network. Check:
@@ -167,4 +238,4 @@ Anything can come through a network. Check:
 
 ## Showing others
 
-Show them a little late, so that there is always a newer state to move to. 100 ms is enough in most networks. The library finds the right delay by itself.
+Show them a little late, so that there is always a newer state to move to. The library finds the right delay by itself, and moves them on by what it knows of their speed.

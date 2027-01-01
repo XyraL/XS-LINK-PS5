@@ -5,8 +5,8 @@
 #include "xl_socket.h"
 
 enum {
-    drivers = 2,     /* who drive a car of their own, as the one who is followed does */
-    riders = 2,      /* who get into the car of the one who is followed */
+    drivers = 2, /* who drive a car of their own, as the one who is followed does */
+    riders = 2,  /* who get into the car of the one who is followed */
     full_health = 100,
     dead_for = 6000, /* milliseconds */
     between_bots = 400,
@@ -16,13 +16,13 @@ enum {
 };
 
 static xl_address address_of(int bot) {
-    const xl_address address = {{127, 77, 0, (uint8_t)(bot + 1)}, (uint16_t)(40000 + bot)};
+    const xl_address address = {{0, 77, 0, (uint8_t)(bot + 1)}, (uint16_t)(40000 + bot)};
     return address;
 }
 
 static int bot_at(const xl_address *address) {
     const int bot = (int)address->port - 40000;
-    return address->ip[0] == 127 && address->ip[1] == 77 && bot >= 0 && bot < XL_MOST_BOTS ? bot : -1;
+    return address->ip[0] == 0 && address->ip[1] == 77 && bot >= 0 && bot < XL_MOST_BOTS ? bot : -1;
 }
 
 static int is_bot(const xl_member *member) {
@@ -102,7 +102,7 @@ static void add_bot(xl_bots *bots, int place) {
     xl_bot *const bot = &bots->bots[place];
     char name[] = "Practice 00";
     uint8_t random[32];
-    const xl_address server = {{127, 77, 1, 1}, XL_PORT}; /* nothing is ever sent there */
+    const xl_address server = {{0, 77, 1, 1}, XL_PORT}; /* nothing is ever sent there */
     name[9] = digits[((place + 1) / 10) % 10];
     name[10] = digits[(place + 1) % 10];
     memset(bot, 0, sizeof *bot);
@@ -110,7 +110,8 @@ static void add_bot(xl_bots *bots, int place) {
     if (!xl_random(random, sizeof random)) {
         return;
     }
-    xl_client_join(&bot->client, &server, name, bots->password, "Practice player", random, send_to_server, on_event, bot, bots->now);
+    xl_client_join(&bot->client, &server, name, bots->password, "Practice player", random, send_to_server, on_event,
+                   bot, bots->now);
     bot->client.cannot_lead = 1;
     bot->health = full_health;
     bot->is_here = 1;

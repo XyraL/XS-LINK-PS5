@@ -7,7 +7,7 @@
     <LangVersion>12</LangVersion>
     <AssemblyName>LINK</AssemblyName>
     <RootNamespace>XyraL.LinkApp</RootNamespace>
-    <Version>1.1.0</Version>
+    <Version>1.2.0</Version>
     <Company>XyraLScripts</Company>
     <Product>LINK multiplayer for GTA 6 on PS5</Product>
     <AssemblyTitle>LINK</AssemblyTitle>
@@ -31,7 +31,7 @@
     <EmbeddedResource Include="..\build\link-server" LogicalName="linux/link-server" />
     <EmbeddedResource Include="linux\install.sh" LogicalName="linux/install.sh" />
     <EmbeddedResource Include="..\LICENSE" LogicalName="linux/src/LICENSE" />
-    <EmbeddedResource Include="..\link\xl_bots.*;..\link\xl_code.*;..\link\xl_crypto.*;..\link\xl_router.*;..\link\xl_socket.*;..\link\xl_wire.h;..\link\xyralink.*" LogicalName="linux/src/link/%(Filename)%(Extension)" />
+    <EmbeddedResource Include="..\link\xl_bots.*;..\link\xl_code.*;..\link\xl_crypto.*;..\link\xl_router.*;..\link\xl_rules.*;..\link\xl_socket.*;..\link\xl_wire.h;..\link\xyralink.*" LogicalName="linux/src/link/%(Filename)%(Extension)" />
     <EmbeddedResource Include="..\server\*.c;..\server\*.h" LogicalName="linux/src/server/%(Filename)%(Extension)" />
     <EmbeddedResource Include="..\licenses\*.txt" LogicalName="ui/licenses/%(Filename)%(Extension)" />
     <EmbeddedResource Include="$(PkgNewtonsoft_Json)\lib\net45\Newtonsoft.Json.dll" LogicalName="lib/Newtonsoft.Json.dll" />

@@ -1,6 +1,6 @@
 """Plays with a running server, written from docs/PROTOCOL.md alone. It shows that the document is enough.
 
-    python3 tests/protocol.py 127.0.0.1:38600 [password]
+    python3 tests/protocol.py 127.0.0.1:38600 [password [password for admins]]
 """
 
 import hashlib
@@ -112,6 +112,10 @@ class Player:
         self.states: dict[int, tuple] = {}
         self.chat: list[str] = []
         self.me = -1
+        self.levels: dict[int, int] = {}
+        self.rules: dict[int, int] = {}
+        self.orders: list[tuple[int, int, str]] = []
+        self.voices: list[tuple[int, int, int, bytes]] = []
         self.join(password)
 
     def ask(self, packet: bytes, kind: int) -> bytes:
@@ -143,7 +147,7 @@ class Player:
         second = hmac.digest(hmac.digest(cookie, mixed, "sha256"), first + info + b"\x02", "sha256")
         self.send_key, self.receive_key = first, second
         start = b"XLNK\x05\x01" + mine + cookie
-        body = (text("Python") + text("The document") + b"\0").ljust(64, b"\0")
+        body = (text("Python") + text("The document") + b"\2").ljust(64, b"\0")
         self.net.sendto(start + seal(first, 0, start, body), self.address)
 
     def send(self, records: bytes) -> None:
@@ -178,6 +182,8 @@ class Player:
                 self.states[who] = (flags, x, y, z)
             elif kind == 0x11:
                 assert len(body) == 2 + 4 + 39
+            elif kind == 0x13:
+                self.voices.append((*struct.unpack_from("<BBH", body), body[4:]))
             elif kind == 0x21:
                 self.confirmed = struct.unpack("<I", body)[0]
             elif kind == 0x20:
@@ -198,6 +204,13 @@ class Player:
             body, self.stream = self.stream[3 : 3 + size], self.stream[3 + size :]
             if kind == 0x40:
                 self.me = body[0]
+            elif kind == 0x41:
+                self.rules = dict(struct.iter_unpack("<BH", body[2:]))
+            elif kind == 0x51:
+                self.levels[body[0]] = body[1]
+            elif kind == 0x52:
+                order, _, number = struct.unpack_from("<BBH", body)
+                self.orders.append((order, number, read_text(body, 16)[0]))
             elif kind == 0x42:
                 self.players[body[0]] = read_text(body, 1)[0]
             elif kind == 0x43:
@@ -218,6 +231,44 @@ class Player:
         self.send(records)
 
 
+def command(what: int, player: int, number: int, words: str) -> bytes:
+    return struct.pack("<BBH", what, player, number) + text(words)
+
+
+def talk_to_each_other(address: tuple[str, int], password: str, admin_password: str) -> None:
+    """Two players who stand next to each other, and one of them is an admin."""
+    admin, other = Player(address, password), Player(address, password)
+    admin.message(0x50, command(1, 0, 0, admin_password))
+    piece = struct.pack("<BhB", 1, 0, 0) + bytes(160)
+    start = told = time.monotonic()
+    count = 0
+    while time.monotonic() - start < 4:
+        admin.receive()
+        other.receive()
+        if time.monotonic() - told < 0.05:
+            continue
+        told = time.monotonic()
+        admin.tell()
+        other.tell()
+        if count == 10:
+            other.send(struct.pack("<BHBB", 0x13, 2, 1, 0))  # wants to hear
+            admin.message(0x50, command(2, 14, 5, ""))
+            admin.message(0x50, command(8, other.me, 1, ""))
+            admin.message(0x50, command(10, 0, 0, "Race at nine"))
+            other.message(0x50, command(2, 15, 3, ""))  # is no admin, so nothing happens
+        if 20 < count < 30:
+            admin.send(struct.pack("<BHBBBH", 0x13, 5 + len(piece), 0, 0, 0, count) + piece)
+        count += 1
+    assert other.levels.get(admin.me) == 1 and other.levels.get(other.me, 0) == 0, other.levels
+    assert other.rules[14] == 5 and other.rules[15] == 1 and len(other.rules) == 20, other.rules
+    assert (2, 1, "") in other.orders and (4, 0, "Race at nine") in other.orders, other.orders
+    assert [voice[:3] for voice in other.voices] == [(admin.me, 0, i) for i in range(21, 30)], other.voices
+    assert all(voice[3] == piece for voice in other.voices) and not admin.voices
+    for player in (admin, other):
+        player.send(struct.pack("<BHB", 0x03, 1, 1))
+    print("admins and voices ok")
+
+
 def main() -> None:
     host, port = sys.argv[1].split(":")
     player = Player((host, int(port)), sys.argv[2] if len(sys.argv) > 2 else "")
@@ -235,6 +286,8 @@ def main() -> None:
     if player.me < 0 or not player.players or not player.states or not any("hello" in line for line in player.chat):
         raise SystemExit("something is missing")
     print("ok")
+    if len(sys.argv) > 3:
+        talk_to_each_other((host, int(port)), sys.argv[2], sys.argv[3])
 
 
 if __name__ == "__main__":

@@ -24,8 +24,15 @@ static link_event events[most_events]; /* a ring; when nobody reads them, the ol
 static uint32_t first_event;
 static uint32_t end_event;
 
-static uint8_t bans[LINK_MOST_BANS][4];
-static int ban_count;
+/* What stays when the game ends. While it runs, that of the server counts. */
+static struct {
+    int is_known;
+    uint16_t rules[XL_RULES];
+    char admin_password[XL_PASSWORD];
+    uint8_t bans[XL_BANS][4];
+    int32_t ban_count;
+} kept;
+static uint32_t changes;
 
 static void copy(char *out, size_t room, const char *text) {
     size_t i = 0;
@@ -33,6 +40,20 @@ static void copy(char *out, size_t room, const char *text) {
         out[i] = text[i];
     }
     out[i] = '\0';
+}
+
+/* Puts texts one after the other, and cuts off what does not fit. */
+static void add(char *out, size_t room, const char *text) {
+    const size_t used = strlen(out);
+    copy(out + used, room - used, text);
+}
+
+static const uint16_t *rules_now(void) {
+    for (int i = 0; !kept.is_known && i < XL_RULES; i++) {
+        kept.rules[i] = xl_rule_about(i)->normal;
+    }
+    kept.is_known = 1;
+    return is_running ? server.rules : kept.rules;
 }
 
 static int is_practice(int number) {
@@ -46,18 +67,56 @@ static void send_packet(void *context, const xl_address *to, const uint8_t *byte
     }
 }
 
+/* What an admin did, to be read after their name. */
+static void tell_command(const xl_event *event, char *out, size_t room) {
+    static const struct {
+        const char *off;
+        const char *on;
+    } words[] = {
+        [XL_COMMAND_LOGIN] = {"is an admin now", "is an admin now"},
+        [XL_COMMAND_RULE] = {"sets ", "sets "},
+        [XL_COMMAND_PVP] = {"stops players from hurting each other", "lets players hurt each other"},
+        [XL_COMMAND_KICK] = {"kicks ", "kicks "},
+        [XL_COMMAND_BAN] = {"bans ", "bans "},
+        [XL_COMMAND_SILENCE] = {"gives a voice again to ", "silences "},
+        [XL_COMMAND_BRING] = {"brings ", "brings "},
+        [XL_COMMAND_FREEZE] = {"frees ", "freezes "},
+        [XL_COMMAND_HEAL] = {"heals ", "heals "},
+        [XL_COMMAND_ANNOUNCE] = {"announces: ", "announces: "},
+        [XL_COMMAND_ADMIN] = {"takes the admin rights from ", "gives admin rights to "},
+        [XL_COMMAND_FORGIVE] = {"lifts all bans", "lifts all bans"},
+    };
+    char value[16];
+    out[0] = '\0';
+    if (event->number >= sizeof words / sizeof words[0] || !words[event->number].on) {
+        return;
+    }
+    add(out, room, event->other ? words[event->number].on : words[event->number].off);
+    add(out, room, event->text);
+    if (event->number == XL_COMMAND_RULE) {
+        xl_write_rule(xl_rule_named(event->text), (uint16_t)event->other, value);
+        add(out, room, " to ");
+        add(out, room, value);
+    }
+}
+
 static void on_event(void *context, const xl_event *event) {
     link_event *const out = &events[end_event % most_events];
     (void)context;
-    if (event->kind != XL_EVENT_JOINED && event->kind != XL_EVENT_LEFT && event->kind != XL_EVENT_CHAT) {
+    if (event->kind != XL_EVENT_JOINED && event->kind != XL_EVENT_LEFT && event->kind != XL_EVENT_CHAT &&
+        event->kind != XL_EVENT_COMMAND) {
         return;
     }
+    changes += event->kind == XL_EVENT_COMMAND;
     memset(out, 0, sizeof *out);
     out->kind = (int32_t)event->kind;
     out->player = event->player < XL_MOST_PLAYERS ? event->player : -1;
     if (event->kind == XL_EVENT_CHAT) {
         copy(out->name, sizeof out->name, out->player >= 0 ? server.members[out->player].name : server.name);
         copy(out->text, sizeof out->text, event->text);
+    } else if (event->kind == XL_EVENT_COMMAND) {
+        copy(out->name, sizeof out->name, out->player >= 0 ? server.members[out->player].name : server.name);
+        tell_command(event, out->text, sizeof out->text);
     } else {
         copy(out->name, sizeof out->name, event->text);
         out->reason = event->kind == XL_EVENT_LEFT ? (int32_t)event->number : 0;
@@ -91,6 +150,14 @@ int32_t link_start(const link_options *options) {
     first_event = end_event = 0;
     xl_server_start(&server, name, password, options->players, options->is_pvp != 0, random, send_packet, 0);
     server.on_event = on_event;
+    rules_now();
+    for (int i = 0; i < XL_RULES; i++) {
+        xl_server_set_rule(&server, i, kept.rules[i]);
+    }
+    xl_server_set_admin_password(&server, kept.admin_password);
+    for (int i = 0; i < kept.ban_count; i++) {
+        xl_server_ban_address(&server, kept.bans[i]);
+    }
     copy(used_password, sizeof used_password, password);
     xl_bots_start(&bots, &server, password);
     xl_bots_set_count(&bots, options->practice);
@@ -100,20 +167,14 @@ int32_t link_start(const link_options *options) {
 
 void link_stop(void) {
     if (is_running) {
+        memcpy(kept.rules, server.rules, sizeof kept.rules);
+        memcpy(kept.bans, server.bans, sizeof kept.bans);
+        kept.ban_count = server.ban_count;
         xl_server_stop(&server);
         xl_socket_close(&net);
         xl_router_close(&router, xl_clock());
         is_running = 0;
     }
-}
-
-static int is_banned(const xl_address *from) {
-    for (int i = 0; i < ban_count; i++) {
-        if (memcmp(bans[i], from->ip, sizeof from->ip) == 0) {
-            return 1;
-        }
-    }
-    return 0;
 }
 
 void link_step(void) {
@@ -129,9 +190,7 @@ void link_step(void) {
         if (size == 0) {
             break;
         }
-        if (!is_banned(&from)) {
-            xl_server_receive(&server, &from, packet, size, now);
-        }
+        xl_server_receive(&server, &from, packet, size, now);
     }
     xl_server_update(&server, now);
     xl_bots_update(&bots, now);
@@ -155,6 +214,8 @@ int32_t link_get(int32_t number, link_player *out) {
     out->is_practice = is_practice(number);
     out->is_leader = server.leader == number;
     out->ping = (int32_t)(member->channel.ping > 9999 ? 9999 : member->channel.ping);
+    out->level = member->level;
+    out->is_silent = member->is_silent;
     copy(out->name, sizeof out->name, member->name);
     copy(out->menu, sizeof out->menu, member->menu);
     if (!out->is_practice) {
@@ -194,28 +255,104 @@ void link_ban(int32_t number) {
     if (!is_running || number < 0 || number >= XL_MOST_PLAYERS || !server.members[number].is_here) {
         return;
     }
-    if (!is_practice(number) && !is_banned(&server.members[number].address)) {
-        if (ban_count == LINK_MOST_BANS) { /* the oldest one makes room */
-            memmove(bans[0], bans[1], sizeof bans - sizeof bans[0]);
-            ban_count--;
-        }
-        memcpy(bans[ban_count++], server.members[number].address.ip, sizeof bans[0]);
-    }
+    xl_server_ban_address(&server, server.members[number].address.ip);
     xl_server_kick(&server, (uint8_t)number);
+    changes++;
 }
 
 void link_forgive(void) {
-    ban_count = 0;
+    server.ban_count = kept.ban_count = 0;
+    changes++;
 }
 
 int32_t link_bans(void) {
-    return ban_count;
+    return is_running ? server.ban_count : kept.ban_count;
+}
+
+int32_t link_get_ban(int32_t number, char *out) {
+    xl_address address = {{0, 0, 0, 0}, XL_PORT};
+    out[0] = '\0';
+    if (number < 0 || number >= link_bans()) {
+        return 0;
+    }
+    memcpy(address.ip, is_running ? server.bans[number] : kept.bans[number], sizeof address.ip);
+    xl_write_address(&address, out);
+    *strchr(out, ':') = '\0';
+    return 1;
+}
+
+int32_t link_ban_address(const char *address) {
+    xl_address place;
+    if (!xl_read_address(address, &place)) {
+        return 0;
+    }
+    if (is_running) {
+        xl_server_ban_address(&server, place.ip);
+    } else if (kept.ban_count < XL_BANS) {
+        memcpy(kept.bans[kept.ban_count++], place.ip, sizeof place.ip);
+    }
+    changes++;
+    return 1;
 }
 
 void link_set_pvp(int32_t is_on) {
     if (is_running) {
         xl_server_set_pvp(&server, is_on != 0);
+        changes++;
     }
+}
+
+int32_t link_get_pvp(void) {
+    return is_running && server.is_pvp;
+}
+
+int32_t link_get_rule(int32_t rule, link_rule *out) {
+    const xl_rule_info *const about = xl_rule_about(rule);
+    memset(out, 0, sizeof *out);
+    if (rule < 0 || rule >= XL_RULES) {
+        return 0;
+    }
+    out->value = rules_now()[rule];
+    out->least = about->least;
+    out->most = about->most;
+    out->normal = about->normal;
+    copy(out->key, sizeof out->key, about->key);
+    xl_write_rule(rule, (uint16_t)out->value, out->text);
+    return 1;
+}
+
+int32_t link_set_rule(const char *key, const char *text) {
+    const int rule = xl_rule_named(key);
+    uint16_t value = 0;
+    if (rule < 0 || !xl_read_rule(rule, text, &value)) {
+        return 0;
+    }
+    rules_now();
+    if (is_running) {
+        xl_server_set_rule(&server, rule, value);
+    } else {
+        kept.rules[rule] = value;
+    }
+    changes++;
+    return 1;
+}
+
+void link_set_admin_password(const char *password) {
+    copy(kept.admin_password, sizeof kept.admin_password, password);
+    if (is_running) {
+        xl_server_set_admin_password(&server, kept.admin_password);
+    }
+}
+
+void link_command(int32_t command, int32_t player, int32_t number, const char *text) {
+    if (is_running && player < XL_MOST_PLAYERS) {
+        xl_server_command(&server, (xl_command)command, player < 0 ? XL_NOBODY : (uint8_t)player,
+                          number < 0 ? 0 : (uint32_t)number, text);
+    }
+}
+
+uint32_t link_changes(void) {
+    return changes;
 }
 
 void link_set_practice(int32_t count) {
