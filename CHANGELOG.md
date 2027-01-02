@@ -1,5 +1,18 @@
 # Changelog
 
+## v1.4
+
+- You see the shots of the others, with a trail and a flash
+- Roleplay: your job beside your name, and hands up
+- The host and the admins can put somebody beside them in handcuffs or give them a gun. Nobody else can, and *Get out of handcuffs* always works
+- Meeting place: a mark on everybody's map, and *Go there*
+- What somebody writes shows above their head
+- Those who stand and parked vehicles send much less
+- `LINK.elf` updates itself: with internet it loads newer versions from `xyralscripts.dev` and uses them from the next start on. *Settings*, *Update by itself* turns it off
+- For menus: `link/xl_together.h` has the messages for jobs, handcuffs and meeting places
+
+It works together with v1.2 and v1.3, and servers don't need an update.
+
 ## v1.3
 
 - Other players move smoothly instead of skipping

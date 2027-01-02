@@ -56,6 +56,8 @@ enum {
 
 enum {
     state_every = 25, /* milliseconds, and then with the next update */
+    still_every = 200,  /* the same for somebody who stands still */
+    parked_every = 500, /* and for a vehicle that does */
     send_every = 20,
     forward_every = 10, /* for the host, while there are few players */
     crowd = 13,         /* players from which on it sends less of each */
@@ -685,8 +687,13 @@ static double least(double a, double b) {
     return a < b ? a : b;
 }
 
+static int is_still(const xl_vector *velocity) {
+    const float slowest = 0.05F; /* metres per second */
+    return (velocity->x * velocity->x) + (velocity->y * velocity->y) + (velocity->z * velocity->z) < slowest * slowest;
+}
+
 /* Returns NULL for one that is old. */
-static xl_moment *new_moment(xl_track *track, uint32_t time, double way, uint64_t now) {
+static xl_moment *new_moment(xl_track *track, uint32_t time, double way, int was_still, uint64_t now) {
     enum { restarted = 5000 };
     if (track->count > 0) {
         const int32_t step = (int32_t)(time - track->moments[track->newest].time);
@@ -697,7 +704,9 @@ static xl_moment *new_moment(xl_track *track, uint32_t time, double way, uint64_
             track->count = 0; /* a new clock, or it was away for long */
         } else {
             track->origin += step;
-            track->gap += ((double)(step < 500 ? step : 500) - track->gap) * 0.1;
+            if (!was_still) { /* then they come seldom, and that says nothing about the network */
+                track->gap += ((double)(step < 500 ? step : 500) - track->gap) * 0.1;
+            }
         }
     }
     const double here = (double)now;
@@ -1394,7 +1403,8 @@ static void take_client_record(xl_client *client, int type, xl_reader *body, uin
         xl_track *const track = &client->players[id].track;
         xl_player_state shown;
         const int was_shown = shown_player(track, now, &shown);
-        xl_moment *const moment = new_moment(track, time, way_from(client, id), now);
+        const int was_still = track->count > 0 && is_still(&track->moments[track->newest].state.player.velocity);
+        xl_moment *const moment = new_moment(track, time, way_from(client, id), was_still, now);
         if (moment) {
             moment->state.player = state;
             client->players[id].has_state = 1;
@@ -1414,7 +1424,8 @@ static void take_client_record(xl_client *client, int type, xl_reader *body, uin
         xl_track *const track = &vehicle->track;
         xl_vehicle_state shown;
         const int was_shown = shown_vehicle(track, now, &shown);
-        xl_moment *const moment = new_moment(track, time, way_from(client, vehicle->owner), now);
+        const int was_still = track->count > 0 && is_still(&track->moments[track->newest].state.vehicle.velocity);
+        xl_moment *const moment = new_moment(track, time, way_from(client, vehicle->owner), was_still, now);
         if (moment) {
             moment->state.vehicle = state;
             vehicle->has_state = 1;
@@ -1584,25 +1595,81 @@ static void pump_client(xl_client *client, uint64_t now) {
     }
 }
 
+/* --- What is worth sending --- */
+
+/* Standing around and parked vehicles need few packets, and the rest of the line is free for those who move. */
+
+static int is_near(const xl_vector *a, const xl_vector *b, float most) {
+    return distance_squared(a, b) <= most * most;
+}
+
+static int is_same_number(float a, float b, float most) {
+    return a - b <= most && b - a <= most;
+}
+
+static int is_same_player(const xl_player_state *a, const xl_player_state *b) {
+    const int is_aiming = (a->flags & (XL_AIMING | XL_SHOOTING)) != 0;
+    return is_still(&a->velocity) && is_still(&b->velocity) && is_near(&a->position, &b->position, 0.01F) &&
+           is_same_number(within_turn(a->heading - b->heading), 0.0F, 0.01F) &&
+           (!is_aiming || is_near(&a->aim, &b->aim, 0.05F)) && a->weapon == b->weapon && a->flags == b->flags &&
+           a->vehicle == b->vehicle && a->seat == b->seat && a->health == b->health && a->armour == b->armour &&
+           a->shots == b->shots && a->jumps == b->jumps && a->hits == b->hits;
+}
+
+static int is_same_vehicle(const xl_vehicle_state *a, const xl_vehicle_state *b) {
+    const float turned = (a->rotation.x * b->rotation.x) + (a->rotation.y * b->rotation.y) +
+                         (a->rotation.z * b->rotation.z) + (a->rotation.w * b->rotation.w);
+    return is_still(&a->velocity) && is_still(&b->velocity) && is_still(&a->spin) &&
+           is_near(&a->position, &b->position, 0.02F) && (turned > 0.99998F || turned < -0.99998F) &&
+           is_same_number(a->steering, b->steering, 0.02F) && is_same_number(a->throttle, b->throttle, 0.02F) &&
+           a->flags == b->flags && a->health == b->health;
+}
+
+enum { most_repeats = 3 }; /* at full speed, as the one that tells of the stop may get lost */
+
+static int is_player_due(const xl_client *client, uint64_t now) {
+    return client->has_news && (client->repeats < most_repeats || now - client->told_at >= still_every ||
+                                !is_same_player(&client->state, &client->told));
+}
+
+static uint8_t repeats_after(uint8_t repeats, int is_same) {
+    return (uint8_t)(!is_same ? 0 : repeats < most_repeats ? repeats + 1 : most_repeats);
+}
+
+static int is_vehicle_due(const xl_client *client, int place, uint64_t now) {
+    if (client->own[place].id == XL_NO_VEHICLE || !client->own[place].has_news || !client->own[place].is_told) {
+        return 0;
+    }
+    return client->own[place].repeats < most_repeats || now - client->own[place].told_at >= parked_every ||
+           !is_same_vehicle(&client->own[place].state, &client->own[place].told);
+}
+
 static void put_client_states(xl_client *client, packet *out, uint64_t now) {
     uint8_t body[64];
-    if (client->has_news) {
+    if (is_player_due(client, now)) {
         xl_writer writer = xl_write_to(body, sizeof body);
         xl_put8(&writer, client->me);
         xl_put32(&writer, client->state_time);
         put_player_state(&writer, &client->state);
         client->has_news = 0;
+        client->repeats = repeats_after(client->repeats, is_same_player(&client->state, &client->told));
+        client->told = client->state;
+        client->told_at = now;
         put_record(out, player_record, body, (size_t)(writer.at - body));
     }
     for (int i = 0; i < XL_OWN_VEHICLES; i++) {
         xl_writer writer = xl_write_to(body, sizeof body);
-        if (client->own[i].id == XL_NO_VEHICLE || !client->own[i].has_news || !client->own[i].is_told) {
+        if (!is_vehicle_due(client, i, now)) {
             continue;
         }
         xl_put16(&writer, client->own[i].id);
         xl_put32(&writer, client->own[i].state_time);
         put_vehicle_state(&writer, &client->own[i].state);
         client->own[i].has_news = 0;
+        client->own[i].repeats =
+            repeats_after(client->own[i].repeats, is_same_vehicle(&client->own[i].state, &client->own[i].told));
+        client->own[i].told = client->own[i].state;
+        client->own[i].told_at = now;
         put_record(out, vehicle_record, body, (size_t)(writer.at - body));
     }
     client->stated_at = now;
@@ -1621,10 +1688,10 @@ static void put_hearing(xl_client *client, packet *out, uint64_t now) {
     }
 }
 
-static int has_states(const xl_client *client) {
-    int count = client->has_news;
+static int has_states(const xl_client *client, uint64_t now) {
+    int count = is_player_due(client, now);
     for (int i = 0; i < XL_OWN_VEHICLES; i++) {
-        count += client->own[i].id != XL_NO_VEHICLE && client->own[i].has_news && client->own[i].is_told;
+        count += is_vehicle_due(client, i, now);
     }
     return count > 0;
 }
@@ -1648,7 +1715,7 @@ void xl_client_update(xl_client *client, uint64_t now) {
         return;
     }
     pump_client(client, now);
-    const int is_state_due = now - client->stated_at >= state_every && has_states(client);
+    const int is_state_due = now - client->stated_at >= state_every && has_states(client, now);
     const int tells_hearing = is_hearing_due(client, now);
     if (!is_state_due && !tells_hearing &&
         (!has_common(&client->channel, now) || now - client->channel.sent_at < send_every)) {

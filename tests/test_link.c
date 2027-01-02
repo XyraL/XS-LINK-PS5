@@ -1,5 +1,6 @@
 #include "xl_game.h"
 
+#include "../link/xl_together.h"
 #include "../link/xl_wire.h"
 
 /* --- The tests --- */
@@ -728,6 +729,104 @@ static void test_no_skips(void) {
 }
 
 /* Anything may come in from anywhere. */
+/* What menus tell each other about jobs, handcuffs and places to meet. */
+static void test_together(void) {
+    xl_together from = {XL_DEED_MEET, XL_NOBODY, 1, 0x89abcdefU, {-1234.5F, 678.25F, 12.0F}};
+    xl_together to;
+    xl_event event;
+    memset(&event, 0, sizeof event);
+    event.kind = XL_EVENT_CUSTOM;
+    event.number = XL_TOGETHER;
+    event.size = XL_TOGETHER_SIZE;
+    xl_write_together(&from, event.bytes);
+    CHECK(event.bytes[4] == 0xef && event.bytes[7] == 0x89); /* the same on every computer */
+    CHECK(xl_read_together(&event, &to));
+    CHECK(to.deed == from.deed && to.player == from.player && to.is_on == 1 && to.number == from.number);
+    CHECK(to.place.x == from.place.x && to.place.y == from.place.y && to.place.z == from.place.z);
+    event.size--;
+    CHECK(!xl_read_together(&event, &to));
+    event.size++;
+    memset(event.bytes + 8, 0xff, 4); /* no number at all */
+    CHECK(!xl_read_together(&event, &to));
+    event.number++;
+    CHECK(!xl_read_together(&event, &to));
+}
+
+/* Everybody stands around, each with a parked car, until `walks_from`. */
+static uint64_t walks_from;
+static uint16_t parked[XL_MOST_PLAYERS];
+
+static void all_stand(game *g) {
+    for (int i = 0; i < g->count; i++) {
+        xl_player_state state = walker(i, walks_from);
+        xl_vehicle_state car;
+        memset(&car, 0, sizeof car);
+        if (g->net.now > walks_from) {
+            state = walker(i, g->net.now);
+        } else {
+            memset(&state.velocity, 0, sizeof state.velocity);
+        }
+        xl_client_set_state(g->people[i].client, &state, g->net.now);
+        if (parked[i] != XL_NO_VEHICLE && xl_client_owns(g->people[i].client, parked[i])) {
+            car.position = walker(i, walks_from).position;
+            car.rotation.w = 1.0F;
+            car.health = 100;
+            xl_client_set_vehicle(g->people[i].client, parked[i], &car, g->net.now);
+        }
+    }
+}
+
+/* Who stands still costs next to nothing, and goes on without a jump. */
+static void test_standing(void) {
+    enum { count = 16 };
+    game *const g = new_game(count, "");
+    xl_build build;
+    uint64_t standing;
+    walks_from = g->net.now + 60000;
+    memset(parked, 0, sizeof parked);
+    g->every_step = all_stand;
+    for (int i = 0; i < count; i++) {
+        join(g, i, "");
+        run(g, 30);
+    }
+    run(g, 2000);
+    walks_from = g->net.now; /* so that all are where they will start */
+    for (int i = 0; i < count; i++) {
+        fill_build(&build, i, 3);
+        parked[i] = xl_client_add_vehicle(g->people[i].client, &build);
+    }
+    walks_from = g->net.now + 9000;
+    run(g, 4000);
+    g->net.bytes = 0;
+    run(g, 1000);
+    standing = g->net.bytes;
+    for (int i = 0; i < count; i++) { /* they are still there */
+        CHECK(known_to(g, i) == count - 1);
+    }
+    for (int i = 0; i < count; i++) {
+        for (int other = 0; other < count; other++) {
+            const xl_client *const client = g->people[i].client;
+            const uint8_t id = g->people[other].client->me;
+            xl_player_state now;
+            if (i != other) {
+                CHECK(xl_player_now(client, id, g->net.now, &now));
+                CHECK(away(now.position, walker(other, walks_from).position) < 0.02F);
+            }
+        }
+    }
+    run(g, 4100); /* and now they all start to walk */
+    for (int i = 0; i < 4; i++) {
+        run(g, 450);
+        check_everybody(g, "after a long rest");
+    }
+    g->net.bytes = 0;
+    run(g, 1000);
+    printf("  16 players with cars: %llu kB/s while they stand, %llu kB/s while they walk\n",
+           (unsigned long long)standing / 1000, (unsigned long long)g->net.bytes / 1000);
+    CHECK(standing * 2 < g->net.bytes);
+    end_game(g);
+}
+
 static void test_nonsense(void) {
     game *const g = new_game(3, "");
     static uint8_t bytes[XL_PACKET + 10];
@@ -921,5 +1020,7 @@ void test_link(void) {
     test_many(12, 0, 5, "12 players, good network");
     test_many(32, 0, 10, "32 players, good network");
     test_many(16, 8, 40, "16 players, 8 % lost and 40 ms jitter");
+    test_standing();
+    test_together();
     test_nonsense();
 }

@@ -364,6 +364,9 @@ typedef struct xl_client {
     xl_player_state state;
     uint32_t state_time;
     uint8_t has_news; /* a state that has not been sent */
+    xl_player_state told; /* the last one that was */
+    uint64_t told_at;
+    uint8_t repeats; /* how often it went out again without a change */
     xl_look look;
     uint8_t has_look;
     uint8_t is_look_told;
@@ -376,6 +379,9 @@ typedef struct xl_client {
         xl_build build;
         xl_vehicle_state state;
         uint32_t state_time;
+        xl_vehicle_state told;
+        uint64_t told_at;
+        uint8_t repeats;
     } own[XL_OWN_VEHICLES];
     uint64_t built_at; /* when the last build was sent */
     uint8_t hears;     /* voices */

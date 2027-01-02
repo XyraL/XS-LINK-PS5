@@ -9,6 +9,8 @@ See each other walk, drive and shoot, ride in the same car, talk and chat, and h
 - **Voice chat:** those who are near hear you, and a radio reaches everybody on your channel
 - **Server settings:** roleplay, world and fun for everybody, like a speed limit, no police, or high jumps
 - **Admins:** bring, hold, heal, silence and ban players, also from the PS5
+- **Roleplay:** your job beside your name, hands up, and handcuffs for admins
+- **Meeting place:** a mark on everybody's map
 - **Keyboard:** the game goes on while you type
 
 [Download](https://github.com/XyraL/XS-LINK-PS5/releases) · [Website](https://xyralscripts.dev/xs-link-ps5) · [Discord](https://discord.gg/XRURAw4TM2)
@@ -45,6 +47,8 @@ On the PS5, LINK opens with **L1 + R3**.
 
 **Alone:** host a game and turn **Practice players** up.
 
+**Updates:** keep your `LINK.elf`. When your PS5 has internet, it loads newer versions by itself from `xyralscripts.dev` and uses them from the next start on. To turn it off: **Settings > Update by itself**. For a new `LINK.exe`, come back here.
+
 ![LINK on the PS5](docs/menu.png)
 
 ![The keyboard of LINK](docs/keyboard.png)
@@ -56,6 +60,17 @@ It is off at first. On the PS5: **LINK**, **Voice chat**, and turn it on. Use a 
 - **You talk:** when you speak, or while you hold a button.
 - **Radio channel:** everybody on the same one hears you while you hold the button, wherever they are.
 - **Hear yourself** tries your microphone, also without a game.
+
+## Roleplay
+
+![Roleplay, a meeting place, and the page of a player as an admin sees it](docs/roleplay.png)
+
+- **Your job** stands beside your name: police, medic, mechanic, taxi driver and more.
+- **Hands up:** everybody sees it. Move to take them down.
+- **Handcuffs** and **Give them a gun like yours** are only for the host and the admins. Stand beside somebody and open **Players**, then their name.
+- **Get out of handcuffs** always works.
+
+Everybody needs LINK 1.4 or Vexx 1.6 for this. Older ones can still join.
 
 ## Server settings and admins
 
@@ -110,6 +125,12 @@ It starts by itself after a restart. Some hosts have a firewall on their website
 
 Set a password for admins before you save the files. Then you can change everything from the game. Changes and bans are kept.
 
+**Update it:** a server from v1.2 on works with newer players. If you installed it from GitHub, this updates only the program and keeps your settings, rules and bans:
+
+```sh
+cd ~/XS-LINK-PS5 && git pull && sh app/linux/update.sh
+```
+
 ## Problems
 
 | What you see | Fix |
@@ -144,7 +165,7 @@ xl_player_now(&client, number, now, &their_player);     /* where another one is:
 - [link/xyralink.h](link/xyralink.h): every function
 - [docs/PROTOCOL.md](docs/PROTOCOL.md): every byte, if you would rather write it yourself
 
-To host from your menu, use the `xl_server_` functions in the same way. For friend codes, add [link/xl_router.h](link/xl_router.h) and [link/xl_code.h](link/xl_code.h). For voices, [link/xl_voice.h](link/xl_voice.h). The server settings are in [link/xl_rules.h](link/xl_rules.h).
+To host from your menu, use the `xl_server_` functions in the same way. For friend codes, add [link/xl_router.h](link/xl_router.h) and [link/xl_code.h](link/xl_code.h). For voices, [link/xl_voice.h](link/xl_voice.h). The server settings are in [link/xl_rules.h](link/xl_rules.h). Jobs, handcuffs and meeting places are in [link/xl_together.h](link/xl_together.h).
 
 ## Build
 

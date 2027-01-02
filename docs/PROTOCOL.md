@@ -93,7 +93,7 @@ The last three only count up, and start again after 255. So nothing is missed wh
 
 Flags: 1 dead, 2 aims, 4 shoots, 8 crouches, 0x10 swims, 0x20 falls, 0x40 climbs, 0x80 reloads, 0x100 parachute, 0x200 sprints, 0x400 paused, 0x800 hidden.
 
-Send it about 30 times a second.
+Send it about 30 times a second. While nothing of it changes, every 200 ms is enough, and every 500 ms for a parked vehicle. Send the first three after a stop at full speed.
 
 ### Vehicle state, 39 bytes
 
@@ -134,7 +134,7 @@ The welcome comes first. Skip types that you do not know.
 - **hit**: you tell whom you have hit. Their own menu takes the health away. The host drops it when players cannot hurt each other.
 - **animation**: file 0 stops it.
 - **leader**: time and weather come from this player. It is the one who came first. Ignore a time of 86400 or more.
-- **custom**: for anything that your menu wants to tell others with the same menu. Ignore kinds that you do not know.
+- **custom**: for anything that your menu wants to tell others with the same menu. Ignore kinds that you do not know. Kind `0x474c5458` is for jobs, hands up, handcuffs, guns and meeting places: [link/xl_together.h](../link/xl_together.h) reads and writes it. Take handcuffs and guns only from somebody whose level (0x51) is 1 or 2.
 
 Each player may spend 60 points a second: chat 10, look 5, vehicle 5, animation 4, custom 2, hit 1. A look or a changed vehicle can also be paid in the next two seconds. The host drops the rest, so do not send a changed vehicle more than five times a second.
 
