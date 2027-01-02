@@ -1,5 +1,13 @@
 # Changelog
 
+## v1.3
+
+- Other players move smoothly instead of skipping
+- A keyboard of our own on the PS5, so the game goes on while you type
+- The weapon wheel no longer puts the game into slow motion
+
+It works together with v1.2, and servers don't need an update.
+
 ## v1.2
 
 - Voice chat: those who are near hear you, and a radio reaches everybody on your channel

@@ -9,6 +9,7 @@ See each other walk, drive and shoot, ride in the same car, talk and chat, and h
 - **Voice chat:** those who are near hear you, and a radio reaches everybody on your channel
 - **Server settings:** roleplay, world and fun for everybody, like a speed limit, no police, or high jumps
 - **Admins:** bring, hold, heal, silence and ban players, also from the PS5
+- **Keyboard:** the game goes on while you type
 
 [Download](https://github.com/XyraL/XS-LINK-PS5/releases) · [Website](https://xyralscripts.dev/xs-link-ps5) · [Discord](https://discord.gg/XRURAw4TM2)
 
@@ -45,6 +46,8 @@ On the PS5, LINK opens with **L1 + R3**.
 **Alone:** host a game and turn **Practice players** up.
 
 ![LINK on the PS5](docs/menu.png)
+
+![The keyboard of LINK](docs/keyboard.png)
 
 ## Voice chat
 

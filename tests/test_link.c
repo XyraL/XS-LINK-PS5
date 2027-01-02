@@ -161,9 +161,7 @@ static void check_everybody(game *g, const char *where) {
             const int who = (int)(now.weapon & 0xff);
             /* Against the moment that is shown. */
             const xl_track *const track = &client->players[p].track;
-            const double way = track->way * 0.5;
-            const double shown =
-                (double)g->net.now - track->ahead - (track->delay * 0.5) + (way < 60.0 ? way : 60.0);
+            const double shown = (double)g->net.now - track->ahead - (track->delay * 0.75);
             const float off = away(now.position, walker(who, (uint64_t)shown).position);
             worst = off > worst ? off : worst;
             CHECK(track->delay < 400.0 && track->way < 120.0);
@@ -635,6 +633,100 @@ static void test_pause(void) {
     end_game(g);
 }
 
+static float changed(xl_vector a, xl_vector b, xl_vector c) {
+    const xl_vector before = {b.x - a.x, b.y - a.y, b.z - a.z};
+    const xl_vector after = {c.x - b.x, c.y - b.y, c.z - b.z};
+    return away(before, after);
+}
+
+static float jump_to; /* metres, for everybody */
+
+static void all_jump(game *g) {
+    for (int i = 0; i < g->count; i++) {
+        xl_player_state state = walker(i, g->net.now);
+        state.position.x += jump_to;
+        xl_client_set_state(g->people[i].client, &state, (uint32_t)g->net.now);
+    }
+}
+
+static void drives_near(game *g) {
+    for (int i = 0; i < g->count; i++) {
+        const xl_player_state state = walker(i, g->net.now);
+        xl_client_set_state(g->people[i].client, &state, (uint32_t)g->net.now);
+        if (xl_client_owns(g->people[i].client, driven)) {
+            xl_vehicle_state car = driving(g->net.now);
+            car.position.x += state.position.x;
+            car.position.y += state.position.y;
+            xl_client_set_vehicle(g->people[i].client, driven, &car, (uint32_t)g->net.now);
+        }
+    }
+}
+
+/* Whatever the network does, nobody skips from one picture to the next. Only who is put elsewhere is there at once. */
+static void test_no_skips(void) {
+    enum { picture = 20, pictures = 1500 };
+    game *const g = new_game(2, "");
+    xl_build build;
+    fill_build(&build, 7, 3);
+    driven = XL_NO_VEHICLE;
+    g->every_step = drives_near;
+    g->net.delay = 60;
+    g->net.jitter = 60;
+    g->net.loss = 4;
+    join(g, 0, "");
+    join(g, 1, "");
+    run(g, 3000);
+    driven = xl_client_add_vehicle(g->people[0].client, &build);
+    run(g, 5000);
+    xl_vector walk[3] = {{0}};
+    xl_vector drive[3] = {{0}};
+    float worst_walk = 0.0F;
+    float worst_drive = 0.0F;
+    for (int i = 0; i < pictures; i++) {
+        xl_player_state now;
+        xl_vehicle_state car;
+        run(g, picture);
+        const xl_client *const client = g->people[1].client;
+        const xl_vehicle *const vehicle = xl_client_vehicle(client, driven);
+        CHECK(xl_player_now(client, g->people[0].client->me, g->net.now, &now));
+        CHECK(vehicle && xl_vehicle_now(client, vehicle, g->net.now, &car));
+        if (!vehicle) {
+            break;
+        }
+        walk[i % 3] = now.position;
+        drive[i % 3] = car.position;
+        if (i >= 2) {
+            const float a = changed(walk[(i + 1) % 3], walk[(i + 2) % 3], walk[i % 3]);
+            const float b = changed(drive[(i + 1) % 3], drive[(i + 2) % 3], drive[i % 3]);
+            worst_walk = a > worst_walk ? a : worst_walk;
+            worst_drive = b > worst_drive ? b : worst_drive;
+        }
+    }
+    printf("  the worst change of speed: %.3f m a picture on foot, %.3f m in a car\n", (double)worst_walk,
+           (double)worst_drive);
+    CHECK(worst_walk < 0.06F);
+    CHECK(worst_drive < 0.08F);
+
+    driven = XL_NO_VEHICLE;
+    jump_to = 300.0F;
+    g->every_step = all_jump;
+    int jumps = 0;
+    xl_player_state before;
+    CHECK(xl_player_now(g->people[1].client, g->people[0].client->me, g->net.now, &before));
+    float largest = 0.0F;
+    for (int i = 0; i < 100; i++) {
+        xl_player_state now;
+        run(g, picture);
+        CHECK(xl_player_now(g->people[1].client, g->people[0].client->me, g->net.now, &now));
+        const float step = away(before.position, now.position);
+        jumps += step > 1.0F ? 1 : 0; /* not seen on the way */
+        largest = step > largest ? step : largest;
+        before = now;
+    }
+    CHECK(jumps == 1 && largest > 290.0F);
+    end_game(g);
+}
+
 /* Anything may come in from anywhere. */
 static void test_nonsense(void) {
     game *const g = new_game(3, "");
@@ -818,6 +910,7 @@ void test_link(void) {
     test_messages();
     test_same_place();
     test_pause();
+    test_no_skips();
     test_vehicles();
     test_other_clock();
     test_told_once();

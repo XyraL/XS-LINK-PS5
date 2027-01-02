@@ -238,4 +238,4 @@ Anything can come through a network. Check:
 
 ## Showing others
 
-Show them a little late, so that there is always a newer state to move to. The library finds the right delay by itself, and moves them on by what it knows of their speed.
+Show them a little late, so that there is always a newer state to move to. The library finds the right delay by itself, and moves them on by what it knows of their speed. When a new state does not fit to what it showed, it goes over to it in a moment. Only what is more than 15 metres away is shown there at once.

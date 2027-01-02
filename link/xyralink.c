@@ -681,6 +681,10 @@ static int get_build(xl_reader *reader, xl_build *build) {
 
 /* --- What came in, and what to show now --- */
 
+static double least(double a, double b) {
+    return a < b ? a : b;
+}
+
 /* Returns NULL for one that is old. */
 static xl_moment *new_moment(xl_track *track, uint32_t time, double way, uint64_t now) {
     enum { restarted = 5000 };
@@ -711,10 +715,11 @@ static xl_moment *new_moment(xl_track *track, uint32_t time, double way, uint64_
         track->ahead += away; /* faster than all before */
     } else {
         track->ahead += away * 0.002; /* no two clocks run the same */
-        track->late += (away - track->late) * (away > track->late ? 0.3 : 0.01);
+        track->late += away > track->late ? least((away - track->late) * 0.3, 15.0) : -least(track->late * 0.01, 0.3);
     }
+    /* Long enough that the next one is mostly there before it is needed. */
     double wanted = (track->gap * 1.2) + track->late + 10.0;
-    wanted = wanted < 50.0 ? 50.0 : wanted > 500.0 ? 500.0 : wanted;
+    wanted = wanted < 50.0 ? 50.0 : wanted > 400.0 ? 400.0 : wanted;
     const double change = wanted - track->delay;
     track->delay += change > 6.0 ? 6.0 : change < -2.0 ? -2.0 : change;
     const double longer = way - track->way;
@@ -767,11 +772,15 @@ static int find_span(const xl_track *track, uint64_t now, double sooner, span *o
     return 1;
 }
 
-/* What somebody does now gets here later, and is shown later still to be smooth. So it is shown a bit ahead of what is
- * known: a vehicle where it must be by now, as it cannot turn or stop at once, and somebody on foot a part of that. */
-static double sooner_by(const xl_track *track, double share, double most) {
-    const double way = track->way * share;
-    return (track->delay * share) + (way < most ? way : most);
+/* What somebody does now gets here later, and is shown later still to be smooth. A vehicle cannot turn or stop at once,
+ * so it is shown a bit ahead of what is known. Somebody on foot can, so they are hardly ever shown where they have not
+ * been. */
+static double sooner_driving(const xl_track *track) {
+    return track->delay + least(track->way * 0.5, 60.0);
+}
+
+static double sooner_on_foot(const xl_track *track) {
+    return track->delay * 0.25;
 }
 
 /* From them to the host and from there to us. Both pings have a wait for the next turn in them. */
@@ -839,10 +848,10 @@ static void go_on(xl_vector *position, xl_vector *velocity, const span *at) {
     }
 }
 
-int xl_player_now(const xl_client *client, uint8_t player, uint64_t now, xl_player_state *out) {
+/* As the moments say it, without the slip. */
+static int known_player(const xl_track *track, uint64_t now, xl_player_state *out) {
     span at;
-    if (player >= XL_MOST_PLAYERS || !client->players[player].is_here ||
-        !find_span(&client->players[player].track, now, sooner_by(&client->players[player].track, 0.5, 60.0), &at)) {
+    if (!find_span(track, now, sooner_on_foot(track), &at)) {
         return 0;
     }
     const xl_player_state *const a = &at.from->state.player;
@@ -926,17 +935,16 @@ static void go_on_curved(xl_vector *position, xl_vector *velocity, const xl_vect
     }
 }
 
-int xl_vehicle_now(const xl_client *client, const xl_vehicle *vehicle, uint64_t now, xl_vehicle_state *out) {
+static int known_vehicle(const xl_track *track, uint64_t now, xl_vehicle_state *out) {
     span at;
-    (void)client;
-    if (!vehicle->is_here || !find_span(&vehicle->track, now, sooner_by(&vehicle->track, 1.0, 200.0), &at)) {
+    if (!find_span(track, now, sooner_driving(track), &at)) {
         return 0;
     }
     const xl_vehicle_state *const a = &at.from->state.vehicle;
     *out = *a;
     if (!at.to) {
         int is_over = 0;
-        const xl_vector change = change_of(&vehicle->track);
+        const xl_vector change = change_of(track);
         turn_on(&out->rotation, &out->spin, guessed_seconds(&at, &is_over));
         go_on_curved(&out->position, &out->velocity, &change, &at);
         if (is_over) {
@@ -964,6 +972,94 @@ int xl_vehicle_now(const xl_client *client, const xl_vehicle *vehicle, uint64_t 
         out->rotation = a->rotation;
     }
     return 1;
+}
+
+/* --- From what was shown to what is known --- */
+
+/* A packet can tell that somebody is not where they were shown. The difference is their slip. It is added to what is
+ * known, and melts away, so nobody ever jumps. */
+
+enum { melting_on_foot = 120, melting_driving = 200 }; /* milliseconds after which a bit more than a third is left */
+
+/* How much of it is left, from 1 to 0. */
+static float slip_left(const xl_track *track, uint64_t now, double melting) {
+    const double x = now > track->slipped_at ? (double)(now - track->slipped_at) / melting : 0.0;
+    return (float)(1.0 / (1.0 + x + (x * x * 0.5) + (x * x * x / 6.0) + (x * x * x * x / 24.0)));
+}
+
+static void add_slip(xl_vector *to, const xl_vector *slip, float share) {
+    to->x += slip->x * share;
+    to->y += slip->y * share;
+    to->z += slip->z * share;
+}
+
+static xl_vector slip_between(const xl_vector *shown, const xl_vector *known) {
+    const float most = 15.0F; /* metres; more is somebody who was put elsewhere */
+    xl_vector slip = {shown->x - known->x, shown->y - known->y, shown->z - known->z};
+    if (distance_squared(shown, known) > most * most) {
+        memset(&slip, 0, sizeof slip);
+    }
+    return slip;
+}
+
+static int shown_player(const xl_track *track, uint64_t now, xl_player_state *out) {
+    if (!known_player(track, now, out)) {
+        return 0;
+    }
+    const float left = slip_left(track, now, melting_on_foot);
+    add_slip(&out->position, &track->slip, left);
+    out->heading = within_turn(out->heading + (track->slip_turn.z * left));
+    return 1;
+}
+
+static int shown_vehicle(const xl_track *track, uint64_t now, xl_vehicle_state *out) {
+    if (!known_vehicle(track, now, out)) {
+        return 0;
+    }
+    const float left = slip_left(track, now, melting_driving);
+    const float speed = -left * 1000.0F / (float)melting_driving; /* with which it goes away */
+    add_slip(&out->position, &track->slip, left);
+    add_slip(&out->velocity, &track->slip, speed);
+    turn_on(&out->rotation, &track->slip_turn, left);
+    add_slip(&out->spin, &track->slip_turn, speed);
+    return 1;
+}
+
+/* Call these with what was shown until now, when something new came in. */
+static void slip_player(xl_track *track, uint64_t now, const xl_player_state *shown) {
+    xl_player_state known;
+    if (!known_player(track, now, &known)) {
+        return;
+    }
+    track->slip = slip_between(&shown->position, &known.position);
+    track->slip_turn.z = within_turn(shown->heading - known.heading);
+    track->slipped_at = now;
+}
+
+static void slip_vehicle(xl_track *track, uint64_t now, const xl_vehicle_state *shown) {
+    xl_vehicle_state known;
+    if (!known_vehicle(track, now, &known)) {
+        return;
+    }
+    const xl_rotation *const a = &known.rotation;
+    const xl_rotation *const b = &shown->rotation;
+    const float w = (b->w * a->w) + (b->x * a->x) + (b->y * a->y) + (b->z * a->z);
+    const float twice = w < 0.0F ? -2.0F : 2.0F; /* the short way round */
+    track->slip = slip_between(&shown->position, &known.position);
+    track->slip_turn.x = ((b->x * a->w) - (b->w * a->x) - (b->y * a->z) + (b->z * a->y)) * twice;
+    track->slip_turn.y = ((b->y * a->w) - (b->w * a->y) - (b->z * a->x) + (b->x * a->z)) * twice;
+    track->slip_turn.z = ((b->z * a->w) - (b->w * a->z) - (b->x * a->y) + (b->y * a->x)) * twice;
+    track->slipped_at = now;
+}
+
+int xl_player_now(const xl_client *client, uint8_t player, uint64_t now, xl_player_state *out) {
+    return player < XL_MOST_PLAYERS && client->players[player].is_here &&
+           shown_player(&client->players[player].track, now, out);
+}
+
+int xl_vehicle_now(const xl_client *client, const xl_vehicle *vehicle, uint64_t now, xl_vehicle_state *out) {
+    (void)client;
+    return vehicle->is_here && shown_vehicle(&vehicle->track, now, out);
 }
 
 /* --- Keys --- */
@@ -1295,10 +1391,16 @@ static void take_client_record(xl_client *client, int type, xl_reader *body, uin
         if (body->is_bad || id >= XL_MOST_PLAYERS || !client->players[id].is_here) {
             return;
         }
-        xl_moment *const moment = new_moment(&client->players[id].track, time, way_from(client, id), now);
+        xl_track *const track = &client->players[id].track;
+        xl_player_state shown;
+        const int was_shown = shown_player(track, now, &shown);
+        xl_moment *const moment = new_moment(track, time, way_from(client, id), now);
         if (moment) {
             moment->state.player = state;
             client->players[id].has_state = 1;
+            if (was_shown) {
+                slip_player(track, now, &shown);
+            }
         }
     } else if (type == vehicle_record) {
         xl_vehicle_state state;
@@ -1309,10 +1411,16 @@ static void take_client_record(xl_client *client, int type, xl_reader *body, uin
         if (body->is_bad || !vehicle || vehicle->owner == client->me) {
             return;
         }
-        xl_moment *const moment = new_moment(&vehicle->track, time, way_from(client, vehicle->owner), now);
+        xl_track *const track = &vehicle->track;
+        xl_vehicle_state shown;
+        const int was_shown = shown_vehicle(track, now, &shown);
+        xl_moment *const moment = new_moment(track, time, way_from(client, vehicle->owner), now);
         if (moment) {
             moment->state.vehicle = state;
             vehicle->has_state = 1;
+            if (was_shown) {
+                slip_vehicle(track, now, &shown);
+            }
         }
     } else if (type == pings_record) {
         while (xl_rest(body) >= 3) {

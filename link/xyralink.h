@@ -297,6 +297,9 @@ typedef struct xl_track {
     double delay;   /* how much later than they were sent they are shown */
     double origin;  /* the time of the newest one, which does not start again at 0 */
     double way;     /* how long they take to get here, in milliseconds */
+    xl_vector slip; /* what was shown minus what is known, which melts away */
+    xl_vector slip_turn;
+    uint64_t slipped_at;
     xl_moment moments[XL_HISTORY];
 } xl_track;
 
